@@ -1,8 +1,8 @@
 // 流程编辑器：嵌套块画布 + 属性面板 + 实时投屏选点 + 启发式自动识别 + 调试
-import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219e';
-import { Screencast } from '../components/screencast.js?v=20261219e';
-import { DesktopPreview } from '../components/desktop_preview.js?v=20261219e';
-import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219e';
+import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219f';
+import { Screencast } from '../components/screencast.js?v=20261219f';
+import { DesktopPreview } from '../components/desktop_preview.js?v=20261219f';
+import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219f';
 
 export const fullscreen = true;
 
@@ -58,6 +58,12 @@ export async function render(app, { taskId }) {
   let desktopTabs = { tabs: [], activeId: '', activeKey: '' };
   let activeTabId = '';
   let activeTabKey = '';
+  // 撤销 / 重做：保存 flow + settings 的 JSON 快照栈（最多 100 步）
+  let histStack = [];
+  let histIndex = -1;
+  let histLastKey = '';
+  let histLastAt = 0;
+  let histSeq = 0;
 
   try {
     task = await api('GET', '/api/tasks/' + taskId);
@@ -74,6 +80,8 @@ export async function render(app, { taskId }) {
   const nameInput = el('input', { class: 'task-name', value: task.name, title: '任务名称（点击修改）', 'aria-label': '任务名称' });
   nameInput.addEventListener('input', () => { task.name = nameInput.value; markDirty(); });
   const dirtyTag = el('span', { class: 'ed-dirty hidden' }, '未保存');
+  const btnUndo = el('button', { class: 'btn small ghost icon-btn', title: '撤销（Ctrl+Z）', 'aria-label': '撤销', disabled: true, onclick: () => doUndo() }, ic('undo'));
+  const btnRedo = el('button', { class: 'btn small ghost icon-btn', title: '重做（Ctrl+Shift+Z / Ctrl+Y）', 'aria-label': '重做', disabled: true, onclick: () => doRedo() }, ic('redo'));
   const btnSave = el('button', { class: 'btn small primary', onclick: save, title: '保存任务（Ctrl+S）' }, ic('save'), '保存');
   const btnAuto = el('button', { class: 'btn small', onclick: autodetect, title: '启发式识别页面列表 / 翻页 / 字段并生成流程' }, ic('sparkles'), '自动识别');
   const btnTest = el('button', { class: 'btn small', onclick: () => debugRun('node'), title: '只执行当前选中的节点（基于当前页面状态）' }, ic('playCircle'), '测试选中');
@@ -90,6 +98,7 @@ export async function render(app, { taskId }) {
     el('a', { class: 'btn small ghost icon-btn', href: '#/tasks', title: '返回任务列表', 'aria-label': '返回任务列表' }, ic('arrowLeft')),
     el('div', { class: 'ed-title' }, nameInput, dirtyTag),
     el('span', { class: 'spacer' }),
+    el('span', { class: 'ed-toolgroup hist-group', role: 'group', 'aria-label': '撤销重做' }, btnUndo, btnRedo),
     btnSave, btnAuto,
     el('span', { class: 'ed-toolgroup' }, btnTest, btnRunTo),
     btnRun, btnSettings, btnDom,
@@ -130,6 +139,20 @@ export async function render(app, { taskId }) {
   };
   document.addEventListener('keydown', onKeySave);
   document.addEventListener('keydown', onKeyPick);
+  // Ctrl+Z 撤销 / Ctrl+Shift+Z 或 Ctrl+Y 重做；焦点在文本输入框时保留浏览器原生文本撤销
+  const onKeyHistory = (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const key = String(e.key || '').toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    const t = e.target;
+    const tag = t && t.tagName ? t.tagName : '';
+    const type = (t && t.type ? String(t.type) : '').toLowerCase();
+    const typing = tag === 'TEXTAREA' || (tag === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'file', 'range', 'color'].includes(type)) || !!(t && t.isContentEditable);
+    if (typing) return;
+    e.preventDefault();
+    if (key === 'y' || e.shiftKey) doRedo(); else doUndo();
+  };
+  document.addEventListener('keydown', onKeyHistory);
 
   // 工具箱
   const toolbox = el('div', { class: 'toolbox' });
@@ -195,6 +218,7 @@ export async function render(app, { taskId }) {
   app.appendChild(root);
 
   // ---------------- 初始化 ----------------
+  resetHistory();
   renderFlowOnly();
   renderProps();
   renderDbg();
@@ -206,6 +230,7 @@ export async function render(app, { taskId }) {
     clearTimeout(recoverTimer);
     document.removeEventListener('keydown', onKeySave);
     document.removeEventListener('keydown', onKeyPick);
+    document.removeEventListener('keydown', onKeyHistory);
     clearTimeout(previewTimer);
     clearTimeout(scrollPreviewTimer);
     if (desktopNavUnsub) { try { desktopNavUnsub(); } catch (e) { /* ignore */ } desktopNavUnsub = null; }
@@ -267,6 +292,91 @@ export async function render(app, { taskId }) {
     const loop = outerLoops(nodeId)[idx];
     return loop && loop.items ? loop.items.selector || '' : '';
   }
+  function loopNodeFor(nodeId, within) {
+    const idx = within === 'loop_item' ? 0 : within === 'loop_outer' ? 1 : within === 'loop_outer2' ? 2 : -1;
+    if (idx < 0) return null;
+    return outerLoops(nodeId)[idx] || null;
+  }
+  // iframe 路径：目标自身有 frames 用它；在循环项/重复项内取值的字段，继承所在循环 items / repeat 的 frames
+  function parseFramesInput(v) {
+    return String(v || '').split(/[;；]/).map(x => x.trim()).filter(Boolean);
+  }
+  function resolveTargetFrames(ownerId, target, ownerNode) {
+    if (!target) return [];
+    if (Array.isArray(target.frames) && target.frames.length) return target.frames.slice();
+    const w = target.within || 'page';
+    if (w === 'page') return [];
+    if (w === 'repeat_item') return (ownerNode && ownerNode.repeat && Array.isArray(ownerNode.repeat.frames)) ? ownerNode.repeat.frames.slice() : [];
+    const loop = ownerId ? loopNodeFor(ownerId, w) : null;
+    return (loop && loop.items && Array.isArray(loop.items.frames)) ? loop.items.frames.slice() : [];
+  }
+  // ================= 撤销 / 重做 =================
+  function histSnap() {
+    try { return JSON.stringify({ flow: task.flow, settings: task.settings }); } catch (e) { return ''; }
+  }
+  function resetHistory() {
+    histStack = [histSnap()];
+    histIndex = 0; histLastKey = ''; histLastAt = 0;
+    updateHistoryUi();
+  }
+  function updateHistoryUi() {
+    if (!btnUndo || !btnRedo) return;
+    btnUndo.disabled = histIndex <= 0;
+    btnRedo.disabled = histIndex >= histStack.length - 1;
+    btnUndo.title = histIndex > 0 ? '撤销上一步流程修改（Ctrl+Z）' : '没有可撤销的操作（Ctrl+Z）';
+    btnRedo.title = histIndex < histStack.length - 1 ? '重做被撤销的修改（Ctrl+Shift+Z / Ctrl+Y）' : '没有可重做的操作（Ctrl+Shift+Z）';
+  }
+  /** 修改完成后记录历史；同一输入框连续输入（key 相同且未超时）合并为一步撤销 */
+  function commitHistory(key = '', coalesceMs = 0) {
+    if (!histStack.length) return;
+    const snap = histSnap();
+    if (!snap || snap === histStack[histIndex]) return;
+    const now = Date.now();
+    const merge = !!key && coalesceMs > 0 && key === histLastKey && (now - histLastAt) < coalesceMs && histIndex >= 0;
+    if (merge) {
+      // 连续输入合并到当前步；若输入框原生撤销把内容改回上一步（例如 Ctrl+Z），直接退回上一步而不是留下重复快照
+      if (histIndex > 0 && histStack[histIndex - 1] === snap) {
+        histStack.pop();
+        histIndex -= 1;
+        histLastKey = '';
+        updateHistoryUi();
+        return;
+      }
+      histStack[histIndex] = snap;
+    } else {
+      histStack = histStack.slice(0, histIndex + 1);
+      histStack.push(snap);
+      if (histStack.length > 100) histStack.shift();
+      histIndex = histStack.length - 1;
+    }
+    histLastKey = key; histLastAt = now;
+    updateHistoryUi();
+  }
+  function restoreHistory(idx) {
+    const snap = histStack[idx];
+    if (!snap) return;
+    let obj;
+    try { obj = JSON.parse(snap); } catch (e) { return; }
+    task.flow = obj.flow || { version: 1, flow: [] };
+    task.settings = obj.settings || {};
+    histIndex = idx; histLastKey = ''; histLastAt = 0;
+    if (selectedId && !flowNode(selectedId)) selectedId = null;
+    dirty = true; dirtyTag.classList.remove('hidden');
+    renderFlowOnly(); renderProps(); updateHistoryUi();
+    clearPreviewOverlay();
+    autoPreviewNode();
+  }
+  function doUndo() {
+    if (histIndex <= 0) { toast('没有可撤销的操作'); return; }
+    restoreHistory(histIndex - 1);
+    toast('已撤销', 'ok', 1100);
+  }
+  function doRedo() {
+    if (histIndex >= histStack.length - 1) { toast('没有可重做的操作'); return; }
+    restoreHistory(histIndex + 1);
+    toast('已重做', 'ok', 1100);
+  }
+
   function markDirty() { dirty = true; dirtyTag.classList.remove('hidden'); }
   function clearDirty() { dirty = false; dirtyTag.classList.add('hidden'); }
   function updateSessionTag() {
@@ -677,7 +787,7 @@ export async function render(app, { taskId }) {
     try {
       await api('POST', `/api/editor/${sessionId}/headed`, { value });
       task.settings.headless = !value;
-      markDirty();
+      markDirty(); commitHistory('headed', 0);
       toast(value ? '已切换为有头模式' : '已切换为无头模式', 'ok');
     } catch (e) { toast(e.message, 'err'); headedChk.checked = !value; }
   }
@@ -750,7 +860,7 @@ export async function render(app, { taskId }) {
         s.default_timeout_ms = Math.max(1000, Math.min(120000, iv(fTimeout, 15000)));
         s.dedup.main = String(dedupInp.value || '').split(/[,，\s]+/).map(x => x.trim()).filter(Boolean);
         s.dedup.across_runs = !!acrossChk.checked;
-        markDirty();
+        markDirty(); commitHistory('settings', 0);
         close();
         toast('运行设置已更新，记得点「保存」', 'ok');
       } },
@@ -844,12 +954,15 @@ export async function render(app, { taskId }) {
       root = (w !== 'page' && opts.rootSelectorFor) ? (opts.rootSelectorFor(w) || '') : '';
     }
     const seq = ++previewReqSeq;
+    const frames = Array.isArray(opts.frames) ? opts.frames.filter(Boolean)
+      : (Array.isArray(target.frames) ? target.frames.filter(Boolean) : []);
     const body = {
       selector,
       selector_type: target.selector_type || 'css',
       nth: Math.max(0, Number(target.nth) || 0),
       root: root || '',
       scroll: !!opts.scroll,
+      frames,
     };
     lastPreviewBody = body;
     try {
@@ -863,7 +976,8 @@ export async function render(app, { taskId }) {
         else if (!total) setTip('未在当前页面匹配到元素：' + selector.slice(0, 80), true);
         else {
           const idx = Math.min(Math.max(0, Number(body.nth) || 0), total - 1) + 1;
-          setTip(`已在内嵌浏览器中高亮 ${total} 个匹配 · 第 ${idx} 个 · 滚轮滚动时高亮会跟随元素`, true);
+          const frTxt = frames.length ? `iframe（${frames.join(' > ').slice(0, 48)}）内` : '内嵌浏览器中';
+          setTip(`已在${frTxt}高亮 ${total} 个匹配 · 第 ${idx} 个 · 滚轮滚动时高亮会跟随元素`, true);
         }
       }
       if (opts.onResult) opts.onResult(res);
@@ -925,7 +1039,8 @@ export async function render(app, { taskId }) {
       }
     }
     if (!target || !String(target.selector || '').trim()) { clearPreviewOverlay(); return; }
-    previewRequest(target, { root: rootForNodeTarget(node, target), scroll: false });
+    const frames = resolveTargetFrames(node.id, target, node);
+    previewRequest(target, { root: rootForNodeTarget(node, target), frames, scroll: false });
   }
 
   // ================= 选点 =================
@@ -934,14 +1049,15 @@ export async function render(app, { taskId }) {
     const idPart = info.attrs && info.attrs.id ? '#' + info.attrs.id : '';
     const clsPart = info.attrs && info.attrs.class ? '.' + String(info.attrs.class).trim().split(/\s+/).slice(0, 2).join('.') : '';
     const sim = info.similar && info.similar.count >= 2 ? ` · 相似元素 ${info.similar.count} 个` : '';
+    const fr = (info.frames && info.frames.length) ? ` · iframe: ${info.frames.join(' > ').slice(0, 48)}` : '';
     const desc = `<${info.tag}${idPart}${clsPart}> ${info.text ? '“' + info.text.slice(0, 28) + '”' : ''}`;
-    setTip(`${desc}${sim} · ↑父级 ↓子级 ←→兄弟 · Enter 确认 · Esc 取消 · 滚轮可滚动页面`, true);
+    setTip(`${desc}${fr}${sim} · ↑父级 ↓子级 ←→兄弟 · Enter 确认 · Esc 取消 · 滚轮可滚动页面`, true);
   }
 
   async function navPick(dir) {
     if (!sessionId || !hoverInfo || !sc) return;
     try {
-      const res = await api('POST', `/api/editor/${sessionId}/nav`, { selector: hoverInfo.selector, dir });
+      const res = await api('POST', `/api/editor/${sessionId}/nav`, { selector: hoverInfo.selector, dir, frames: hoverInfo.frames || [] });
       if (res && res.ok && res.info) {
         hoverInfo = res.info;
         sc.setHighlight(res.info.rect, `<${res.info.tag}>` + (res.info.text ? ' · ' + res.info.text.slice(0, 32) : ''));
@@ -1051,7 +1167,8 @@ export async function render(app, { taskId }) {
     const wrap = scHost.getBoundingClientRect();
     const menu = el('div', { class: 'pick-menu', role: 'menu' });
     const simN = info.similar && info.similar.count >= 2 ? info.similar.count : 0;
-    menu.appendChild(el('div', { class: 'pm-title' }, `已选 <${info.tag}> ${info.text ? '“' + info.text.slice(0, 24) + '”' : ''}`));
+    const frLabel = (info.frames && info.frames.length) ? '（iframe 内）' : '';
+    menu.appendChild(el('div', { class: 'pm-title' }, `已选${frLabel} <${info.tag}> ${info.text ? '“' + info.text.slice(0, 24) + '”' : ''}`));
     const mk = (label, ico, fn) => el('button', { class: 'pm-item', type: 'button', onclick: () => { if (pickMenuEl) pickMenuEl.remove(); pickMenuEl = null; exitPick(); fn(); } }, ic(ico), label);
     menu.appendChild(mk('提取数据 · 文本内容', 'type', () => quickExtract(info, 'text')));
     menu.appendChild(mk('提取数据 · 链接地址', 'external', () => quickExtract(info, 'href')));
@@ -1095,17 +1212,27 @@ export async function render(app, { taskId }) {
   }
 
   function targetForInfo(info, preferLoop) {
-    const loop = preferLoop ? (info.similar && info.similar.row_selector ? findLoopByRow(info.similar.row_selector) : null) : null;
+    const loop = preferLoop ? (info.similar && info.similar.row_selector ? findLoopByRow(info.similar.row_selector, info.frames) : null) : null;
     if (loop && info.in_row) {
+      // 循环项内：相对循环项的路径（iframe 由循环的 items 继承，字段自身不再重复填 frames）
       return { selector_type: 'css', selector: info.in_row, nth: 0, within: 'loop_item' };
     }
-    return { selector_type: 'css', selector: info.selector, nth: 0, within: 'page' };
+    const t = { selector_type: 'css', selector: info.selector, nth: 0, within: 'page' };
+    if (Array.isArray(info.frames) && info.frames.length) t.frames = info.frames.slice();
+    return t;
   }
-  function findLoopByRow(rowSel) {
+  function itemsTargetForInfo(info, rowSel) {
+    const t = { selector_type: 'css', selector: rowSel, nth: 0, within: 'page' };
+    if (Array.isArray(info.frames) && info.frames.length) t.frames = info.frames.slice();
+    return t;
+  }
+  function findLoopByRow(rowSel, frames) {
+    const want = JSON.stringify(Array.isArray(frames) ? frames : []);
     let found = null;
     (function walk(list) {
       for (const n of list || []) {
-        if (n.type === 'loop_list' && n.items && n.items.selector === rowSel) { found = n; return true; }
+        if (n.type === 'loop_list' && n.items && n.items.selector === rowSel
+            && JSON.stringify(Array.isArray(n.items.frames) ? n.items.frames : []) === want) { found = n; return true; }
         if (n.children && walk(n.children)) return true;
       }
       return false;
@@ -1128,31 +1255,31 @@ export async function render(app, { taskId }) {
     }
     const node = { id: uid('n'), type: 'extract', title: '提取数据', table: 'main', fields };
     insertAfterSelected(node);
-    selectedId = node.id; markDirty(); renderFlowOnly(); renderProps();
+    selectedId = node.id; markDirty(); commitHistory(); renderFlowOnly(); renderProps();
     toast('已添加「提取数据」节点', 'ok');
   }
 
   function quickClick(info) {
-    const node = { id: uid('n'), type: 'click', title: '点击元素', target: { selector_type: 'css', selector: info.selector, nth: 0, within: 'page' } };
+    const node = { id: uid('n'), type: 'click', title: '点击元素', target: targetForInfo(info, false) };
     insertAfterSelected(node);
-    selectedId = node.id; markDirty(); renderFlowOnly(); renderProps();
+    selectedId = node.id; markDirty(); commitHistory(); renderFlowOnly(); renderProps();
     toast('已添加「点击」节点', 'ok');
   }
 
   function quickLoop(info) {
     const rowSel = (info.similar && info.similar.row_selector) || info.selector;
-    const node = { id: uid('n'), type: 'loop_list', title: '循环列表', items: { selector_type: 'css', selector: rowSel, nth: 0, within: 'page' }, max_loops: 0, children: [] };
+    const node = { id: uid('n'), type: 'loop_list', title: '循环列表', items: itemsTargetForInfo(info, rowSel), max_loops: 0, children: [] };
     insertAfterSelected(node);
-    selectedId = node.id; markDirty(); renderFlowOnly(); renderProps();
+    selectedId = node.id; markDirty(); commitHistory(); renderFlowOnly(); renderProps();
     toast(`已添加「列表循环」（${(info.similar && info.similar.count) || '?'} 项）`, 'ok');
   }
 
   function quickLoopClick(info) {
     const rowSel = (info.similar && info.similar.row_selector) || info.selector;
     const clickNode = { id: uid('n'), type: 'click', title: '点击列表项', target: { selector_type: 'css', selector: info.in_row || 'a', nth: 0, within: 'loop_item' } };
-    const node = { id: uid('n'), type: 'loop_list', title: '循环点击', items: { selector_type: 'css', selector: rowSel, nth: 0, within: 'page' }, max_loops: 0, children: [clickNode] };
+    const node = { id: uid('n'), type: 'loop_list', title: '循环点击', items: itemsTargetForInfo(info, rowSel), max_loops: 0, children: [clickNode] };
     insertAfterSelected(node);
-    selectedId = node.id; markDirty(); renderFlowOnly(); renderProps();
+    selectedId = node.id; markDirty(); commitHistory(); renderFlowOnly(); renderProps();
     toast(`已添加「循环点击」（${info.similar.count} 项）`, 'ok');
   }
 
@@ -1260,7 +1387,7 @@ export async function render(app, { taskId }) {
           if (flow().flow.length && !confirm('生成将替换当前的流程，继续吗？')) return;
           task.flow = { version: 1, flow: flowNodes };
           selectedId = flowNodes.length ? flowNodes[0].id : null;
-          markDirty(); renderFlowOnly(); renderProps();
+          markDirty(); commitHistory(); renderFlowOnly(); renderProps();
           close();
           toast('已生成流程骨架，请检查选择器并点击「保存」', 'ok', 4000);
         } },
@@ -1304,7 +1431,7 @@ export async function render(app, { taskId }) {
       flow().flow.push(node);
     }
     selectedId = node.id;
-    markDirty(); renderFlowOnly(); renderProps();
+    markDirty(); commitHistory(); renderFlowOnly(); renderProps();
   }
 
   function selectNode(id) {
@@ -1319,7 +1446,7 @@ export async function render(app, { taskId }) {
     if (!confirm('确定删除步骤「' + (loc.node.title || loc.node.id) + '」？')) return;
     loc.list.splice(loc.index, 1);
     if (selectedId === id) selectedId = null;
-    markDirty(); renderFlowOnly(); renderProps();
+    markDirty(); commitHistory(); renderFlowOnly(); renderProps();
   }
 
   function addChildToLoop(loopId) {
@@ -1347,7 +1474,7 @@ export async function render(app, { taskId }) {
       else if (pos === 'inside' && LOOP_TYPES.includes(tLoc.node.type)) { (tLoc.node.children ||= []).push(dragNode); }
       else tLoc.list.splice(tLoc.index + (pos === 'after' ? 1 : 0), 0, dragNode);
     }
-    markDirty(); renderFlowOnly(); renderProps();
+    markDirty(); commitHistory(); renderFlowOnly(); renderProps();
   }
 
   function renderFlowOnly() {
@@ -1388,43 +1515,52 @@ export async function render(app, { taskId }) {
       el('button', { class: 'btn tiny ghost icon-btn', title: '删除节点', 'aria-label': '删除节点', onclick: () => deleteNode(node.id) }, ic('trash')),
     ));
     const titleIn = el('input', { class: 'input', value: node.title || '', placeholder: '步骤标题' });
-    titleIn.addEventListener('input', () => { node.title = titleIn.value; markDirty(); renderFlowOnly(); });
+    titleIn.addEventListener('input', () => { node.title = titleIn.value; markDirty(); commitHistory('title:' + node.id, 1200); renderFlowOnly(); });
     propsHost.appendChild(el('label', { class: 'field' }, el('span', { class: 'lbl' }, '步骤标题'), titleIn));
 
     const body = el('div');
     propsHost.appendChild(body);
 
-    const rerender = () => { markDirty(); renderFlowOnly(); renderProps(); };
+    const rerender = () => { markDirty(); commitHistory('rerender', 0); renderFlowOnly(); renderProps(); };
 
     // 通用输入辅助
+    let ctrlSeq = 0;
     const field = (label, inputEl, hint) => el('label', { class: 'field' }, el('span', { class: 'lbl' }, label), inputEl, hint ? el('div', { class: 'muted small' }, hint) : null);
     const textInput = (obj, key, placeholder, onInput) => {
+      const hk = 'ti:' + (++ctrlSeq);
       const inp = el('input', { class: 'input', value: obj[key] ?? '', placeholder: placeholder || '' });
-      inp.addEventListener('input', () => { obj[key] = inp.value; markDirty(); if (onInput) onInput(); });
+      inp.addEventListener('input', () => { obj[key] = inp.value; markDirty(); if (onInput) onInput(); commitHistory(hk, 1200); });
       return inp;
     };
     const numInput = (obj, key, min, max, onInput) => {
+      const hk = 'ni:' + (++ctrlSeq);
       const inp = el('input', { class: 'input', type: 'number', value: obj[key] ?? 0, min: min ?? 0, max: max ?? undefined });
-      inp.addEventListener('input', () => { obj[key] = inp.value === '' ? 0 : Number(inp.value); markDirty(); if (onInput) onInput(); });
+      inp.addEventListener('input', () => { obj[key] = inp.value === '' ? 0 : Number(inp.value); markDirty(); if (onInput) onInput(); commitHistory(hk, 900); });
       return inp;
     };
     const selectInput = (obj, key, options, onChange) => {
+      const hk = 'se:' + (++ctrlSeq);
       const sel = el('select', { class: 'select' });
       for (const [v, label] of options) sel.appendChild(el('option', { value: v }, label));
       sel.value = obj[key] ?? (options[0] && options[0][0]);
-      sel.addEventListener('change', () => { obj[key] = sel.value; markDirty(); if (onChange) onChange(sel.value); });
+      sel.addEventListener('change', () => { obj[key] = sel.value; markDirty(); if (onChange) onChange(sel.value); commitHistory(hk, 0); });
       return sel;
     };
     const checkbox = (obj, key, label, onChange, def) => {
+      const hk = 'ck:' + (++ctrlSeq);
       const chk = el('input', { type: 'checkbox' });
       chk.checked = obj[key] !== undefined ? !!obj[key] : !!def;
-      chk.addEventListener('change', () => { obj[key] = chk.checked; markDirty(); if (onChange) onChange(chk.checked); });
+      chk.addEventListener('change', () => { obj[key] = chk.checked; markDirty(); if (onChange) onChange(chk.checked); commitHistory(hk, 0); });
       return el('label', { class: 'row small', style: { gap: '6px', marginBottom: '8px' } }, chk, label);
     };
 
     // 选择器编辑器
     function targetEditor(t, opts = {}) {
       if (!t) t = { selector_type: 'css', selector: '', nth: 0, within: 'page' };
+      const tk = 'tg:' + (++ctrlSeq);
+      const ownerId = opts.ownerId || node.id;
+      const ownerNode = opts.ownerNode || node;
+      const framesFor = () => resolveTargetFrames(ownerId, t, ownerNode);
       t.selector_type ||= 'css'; t.selector ||= ''; t.nth = t.nth || 0; t.within ||= 'page';
       const withinOptions = opts.withinOptions || [['page', '整页（page）']];
       const { selector: selector_of } = opts;
@@ -1442,6 +1578,7 @@ export async function render(app, { taskId }) {
       const selIn = el('input', { class: 'input', value: t.selector, placeholder: 'CSS 选择器 或 XPath' });
       const runPreview = (scroll) => previewRequest(t, {
         rootSelectorFor: opts.rootSelectorFor,
+        frames: framesFor(),
         scroll,
         onResult: (r) => selIn.classList.toggle('sel-invalid', !!(r && r.ok === false && !r.rootMissing)),
       });
@@ -1452,7 +1589,7 @@ export async function render(app, { taskId }) {
           runPreview(scroll);
         }, delay);
       };
-      selIn.addEventListener('input', () => { t.selector = selIn.value; markDirty(); schedulePreview(320, false); });
+      selIn.addEventListener('input', () => { t.selector = selIn.value; markDirty(); commitHistory(tk + ':sel', 1200); schedulePreview(320, false); });
       selIn.addEventListener('focus', () => schedulePreview(240, false));
       selIn.addEventListener('click', () => {
         if (!String(t.selector || '').trim()) return;
@@ -1474,8 +1611,14 @@ export async function render(app, { taskId }) {
             t.selector_type = 'css';
             t.selector = (root && info.in_root) ? info.in_root : info.selector;
             t.nth = 0;
-            markDirty(); renderProps(); renderFlowOnly();
-            toast('已选取：' + t.selector.slice(0, 90), 'ok');
+            // 整页范围内选取：把元素所在的 iframe 链一并写入；循环项/重复项内继承外层 frames（不重复写）
+            if ((t.within || 'page') === 'page') {
+              if (Array.isArray(info.frames) && info.frames.length) t.frames = info.frames.slice();
+              else delete t.frames;
+            }
+            markDirty(); commitHistory(tk + ':pick', 0); renderProps(); renderFlowOnly();
+            const frTxt = (Array.isArray(info.frames) && info.frames.length) ? '[iframe] ' : '';
+            toast('已选取：' + frTxt + t.selector.slice(0, 90), 'ok');
             runPreview(false);
           },
         });
@@ -1487,8 +1630,29 @@ export async function render(app, { taskId }) {
         runPreview(true);
       });
       box.appendChild(el('div', { class: 'row', style: { marginTop: '4px' } }, selIn, pickBtn, pvBtn));
+      // iframe 路径：元素在 iframe 内时使用（选取到 iframe 内元素会自动填入）
+      const framesInp = el('input', {
+        class: 'input frame-in' + ((Array.isArray(t.frames) && t.frames.length) ? ' has-frame' : ''),
+        value: (Array.isArray(t.frames) ? t.frames : []).join('; '),
+        placeholder: '所在 iframe 选择器（可选，多层用 ; 分隔，如 iframe#loginFrame）',
+        title: '元素在 iframe 内时填写：从外层到内层的 iframe 选择器，多层用分号分隔；点「选取」到 iframe 内元素会自动填入',
+      });
+      let frameTimer = null;
+      framesInp.addEventListener('input', () => {
+        const arr = parseFramesInput(framesInp.value);
+        if (arr.length) t.frames = arr; else delete t.frames;
+        framesInp.classList.toggle('has-frame', arr.length > 0);
+        markDirty(); commitHistory(tk + ':frames', 1200);
+        clearTimeout(frameTimer);
+        frameTimer = setTimeout(() => {
+          if (destroyed) return;
+          if (String(t.selector || '').trim()) runPreview(false);
+        }, 380);
+      });
+      box.appendChild(el('div', { class: 'row', style: { marginTop: '4px' } },
+        el('span', { class: 'muted small', style: { flex: 'none' } }, 'iframe'), framesInp));
       const nthIn = el('input', { class: 'input', type: 'number', min: 0, value: t.nth, style: { width: '84px' }, title: '第 N 个匹配元素（0 = 第一个）' });
-      nthIn.addEventListener('input', () => { t.nth = Math.max(0, Number(nthIn.value || 0)); markDirty(); });
+      nthIn.addEventListener('input', () => { t.nth = Math.max(0, Number(nthIn.value || 0)); markDirty(); commitHistory(tk + ':nth', 1200); });
       box.appendChild(el('div', { class: 'row', style: { marginTop: '4px' } },
         el('span', { class: 'muted small' }, '第 N 个'), nthIn,
         el('span', { class: 'muted small', style: { marginLeft: '6px' } }, '0 = 第一个'),
@@ -1612,7 +1776,7 @@ export async function render(app, { taskId }) {
         settings().subtables[name] ||= { name: name, columns: [] };
         node.table = name;
       } else node.table = sel.value;
-      markDirty(); renderProps();
+      markDirty(); commitHistory('table', 0); renderProps();
     });
     box.appendChild(field('提取到哪个表', sel, '主表：一行一个循环项并合并所有主表字段；子表：一对多的多条数据（如评论、参数列表），需要开启「重复块」或由循环项产生多行'));
     if ((node.table || 'main') === 'loop_vars') {
@@ -1625,7 +1789,7 @@ export async function render(app, { taskId }) {
       const st = settings().subtables[node.table] ||= { name: node.table, columns: [] };
       box.appendChild(field('子表显示名/Sheet 名', (() => {
         const i = el('input', { class: 'input', value: st.name || node.table });
-        i.addEventListener('input', () => { st.name = i.value; markDirty(); });
+        i.addEventListener('input', () => { st.name = i.value; markDirty(); commitHistory('stname:' + node.table, 1200); });
         return i;
       })()));
     }
@@ -1638,7 +1802,7 @@ export async function render(app, { taskId }) {
     repChk.addEventListener('change', () => {
       if (repChk.checked) node.repeat = { selector_type: 'css', selector: '', nth: 0, within: 'page', max_items: 50 };
       else delete node.repeat;
-      markDirty(); renderProps();
+      markDirty(); commitHistory('repeat', 0); renderProps();
     });
     if (!isLoopVars) box.appendChild(el('label', { class: 'row small', style: { gap: '6px', marginBottom: '8px' } }, repChk, '重复块：对每个匹配元素生成一条子表记录（评论/参数行等）'));
     if (hasRepeat) {
@@ -1656,36 +1820,36 @@ export async function render(app, { taskId }) {
       const k = uniqueKey('field_' + (node.fields.length + 1));
       const within = enclosingLoop(node.id) ? 'loop_item' : 'page';
       node.fields.push({ key: k, name: '字段' + (node.fields.length + 1), mode: 'text', target: { selector_type: 'css', selector: '', nth: 0, within } });
-      markDirty(); renderProps();
+      markDirty(); commitHistory(); renderProps();
     } }, ic('plus'), '添加字段');
     box.appendChild(addBtn);
 
     function fieldCard(node, f, idx) {
       const card = el('div', { class: 'field-card' });
       const nameIn = el('input', { class: 'input', value: f.name || f.key || '', placeholder: '字段名', title: '显示的列名' });
-      nameIn.addEventListener('input', () => { f.name = nameIn.value; markDirty(); });
+      nameIn.addEventListener('input', () => { f.name = nameIn.value; markDirty(); commitHistory('fname:' + idx, 1200); });
       const keyIn = el('input', { class: 'input mono', value: f.key || '', placeholder: 'key（英文唯一）', title: '字段 key，任务内唯一，用作导出列的内部名' });
-      keyIn.addEventListener('input', () => { f.key = keyIn.value.trim(); markDirty(); });
+      keyIn.addEventListener('input', () => { f.key = keyIn.value.trim(); markDirty(); commitHistory('fkey:' + idx, 1200); });
       card.appendChild(el('div', { class: 'fc-head' },
         el('span', { class: 'badge small' }, '#' + (idx + 1)),
         nameIn, keyIn,
-        el('button', { class: 'btn tiny ghost icon-btn danger', title: '删除字段', 'aria-label': '删除字段', onclick: () => { node.fields.splice(idx, 1); markDirty(); renderProps(); } }, ic('x')),
+        el('button', { class: 'btn tiny ghost icon-btn danger', title: '删除字段', 'aria-label': '删除字段', onclick: () => { node.fields.splice(idx, 1); markDirty(); commitHistory(); renderProps(); } }, ic('x')),
       ));
       // 取值方式
       const modeSel = el('select', { class: 'select' });
       for (const [v, lab] of [['text', '元素文本 text'], ['href', '链接 href'], ['attr', '属性 attr'], ['html', 'HTML innerHTML'], ['var', '循环变量 var']]) modeSel.appendChild(el('option', { value: v }, lab));
       modeSel.value = f.mode || 'text';
-      modeSel.addEventListener('change', () => { f.mode = modeSel.value; markDirty(); if (f.mode === 'attr' && !f.attr) f.attr = 'src'; renderProps(); });
+      modeSel.addEventListener('change', () => { f.mode = modeSel.value; if (f.mode === 'attr' && !f.attr) f.attr = 'src'; markDirty(); commitHistory('fmode:' + idx, 0); renderProps(); });
       card.appendChild(el('div', { class: 'row', style: { marginBottom: '5px' } }, el('span', { class: 'muted small', style: { width: '62px' } }, '取值方式'), modeSel));
       if (f.mode === 'var') {
         // 循环变量取值：只填变量名，不需要选择器（配合 table=loop_vars 的提取节点使用）
         const varIn = el('input', { class: 'input mono', value: f.var || '', placeholder: '循环变量名，如 category / series' });
-        varIn.addEventListener('input', () => { f.var = varIn.value.trim(); markDirty(); });
+        varIn.addEventListener('input', () => { f.var = varIn.value.trim(); markDirty(); commitHistory('fvar:' + idx, 1200); });
         card.appendChild(el('div', { class: 'row', style: { marginBottom: '5px' } }, el('span', { class: 'muted small', style: { width: '62px' } }, '变量名'), varIn));
       } else {
         if (f.mode === 'attr') {
           const attrIn = el('input', { class: 'input', value: f.attr || '', placeholder: '属性名，如 src / data-id / class' });
-          attrIn.addEventListener('input', () => { f.attr = attrIn.value.trim(); markDirty(); });
+          attrIn.addEventListener('input', () => { f.attr = attrIn.value.trim(); markDirty(); commitHistory('fattr:' + idx, 1200); });
           card.appendChild(el('div', { class: 'row', style: { marginBottom: '5px' } }, el('span', { class: 'muted small', style: { width: '62px' } }, '属性名'), attrIn));
         }
         f.target ||= { selector_type: 'css', selector: '', nth: 0, within: 'page' };
@@ -1707,7 +1871,7 @@ export async function render(app, { taskId }) {
       (f.format ||= []);
       fmtWrap.appendChild(el('div', { class: 'muted small', style: { marginBottom: '2px' } }, '格式化步骤（按顺序执行）'));
       f.format.forEach((op, i) => fmtWrap.appendChild(fmtRow(op, f.format, i)));
-      fmtWrap.appendChild(el('button', { class: 'btn tiny', onclick: () => { f.format.push({ op: 'trim' }); markDirty(); renderProps(); } }, '＋ 格式化步骤'));
+      fmtWrap.appendChild(el('button', { class: 'btn tiny', onclick: () => { f.format.push({ op: 'trim' }); markDirty(); commitHistory(); renderProps(); } }, '＋ 格式化步骤'));
       card.appendChild(fmtWrap);
       return card;
     }
@@ -1717,17 +1881,17 @@ export async function render(app, { taskId }) {
       const sel = el('select', { class: 'select' });
       for (const [k, v] of Object.entries(FORMAT_LABELS)) sel.appendChild(el('option', { value: k }, v));
       sel.value = op.op || 'trim';
-      sel.addEventListener('change', () => { list[i] = { op: sel.value }; markDirty(); renderProps(); });
+      sel.addEventListener('change', () => { list[i] = { op: sel.value }; markDirty(); commitHistory('fmt:' + i, 0); renderProps(); });
       row.appendChild(sel);
       const mk = (key, ph) => {
         const inp = el('input', { class: 'input grow', placeholder: ph, value: op[key] ?? '' });
-        inp.addEventListener('input', () => { op[key] = inp.value; markDirty(); });
+        inp.addEventListener('input', () => { op[key] = inp.value; markDirty(); commitHistory('fmtf:' + i + ':' + key, 1200); });
         return inp;
       };
       if (op.op === 'replace') { row.appendChild(mk('find', '查找')); row.appendChild(mk('replace', '替换为')); }
       else if (op.op === 'regex') { row.appendChild(mk('pattern', '正则')); row.appendChild(mk('replacement', '替换为')); }
       else if (op.op === 'prefix' || op.op === 'suffix') row.appendChild(mk('text', '文本'));
-      row.appendChild(el('button', { class: 'btn tiny ghost icon-btn danger', title: '移除格式化步骤', 'aria-label': '移除格式化步骤', onclick: () => { list.splice(i, 1); markDirty(); renderProps(); } }, ic('x')));
+      row.appendChild(el('button', { class: 'btn tiny ghost icon-btn danger', title: '移除格式化步骤', 'aria-label': '移除格式化步骤', onclick: () => { list.splice(i, 1); markDirty(); commitHistory(); renderProps(); } }, ic('x')));
       return row;
     }
   }

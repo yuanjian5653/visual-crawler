@@ -42,6 +42,7 @@ class PointIn(BaseModel):
     x: float
     y: float
     root: str | None = None
+    frames: list[str] | None = None
 
 
 class PreviewIn(BaseModel):
@@ -51,6 +52,7 @@ class PreviewIn(BaseModel):
     root: str | None = ""
     scroll: bool = False
     clear: bool = False
+    frames: list[str] | None = None
 
 
 class InpagePickIn(BaseModel):
@@ -62,6 +64,7 @@ class NavIn(BaseModel):
     selector: str
     dir: str
     root: str | None = ""
+    frames: list[str] | None = None
 
 
 class DebugIn(BaseModel):
@@ -148,13 +151,13 @@ async def api_editor_mode(sid: str, payload: ModeIn):
 
 @router.post("/{sid}/probe")
 async def api_editor_probe(sid: str, payload: PointIn):
-    info = await _get(sid).probe(payload.x, payload.y, payload.root)
+    info = await _get(sid).probe(payload.x, payload.y, payload.root, payload.frames)
     return {"ok": info is not None, "info": info}
 
 
 @router.post("/{sid}/pick")
 async def api_editor_pick(sid: str, payload: PointIn):
-    info = await _get(sid).probe(payload.x, payload.y, payload.root)
+    info = await _get(sid).probe(payload.x, payload.y, payload.root, payload.frames)
     return {"ok": info is not None, "info": info}
 
 
@@ -166,7 +169,7 @@ async def api_editor_preview(sid: str, payload: PreviewIn):
 @router.post("/{sid}/nav")
 async def api_editor_nav(sid: str, payload: NavIn):
     d = payload.dir if payload.dir in ("parent", "child", "prev", "next") else "parent"
-    info = await _get(sid).probe_nav(payload.selector, d, payload.root)
+    info = await _get(sid).probe_nav(payload.selector, d, payload.root, payload.frames)
     return {"ok": info is not None, "info": info}
 
 

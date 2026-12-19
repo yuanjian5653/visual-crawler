@@ -54,15 +54,34 @@ def _locator(ctx, target: dict, use_nth: bool = True):
         raise NodeError("选择器为空")
     st = target.get("selector_type", "css")
     root = _root(ctx, target)
+    frames = target.get("frames")
+    scope = root
+    if isinstance(frames, list) and frames:
+        # 进入 iframe / 多层 iframe（外层→内层选择器链）；所有节点都通过 _locator 复用此逻辑
+        for fsel in frames:
+            fs = str(fsel or "").strip()
+            if not fs:
+                continue
+            try:
+                scope = scope.frame_locator(fs)
+            except Exception as exc:  # noqa: BLE001
+                raise NodeError(f"iframe 选择器无效：{fs}（{_short(exc)}）")
     if st == "xpath":
-        if root is not ctx.page:
+        scoped_locator = False
+        try:
+            from playwright.async_api import Locator as _PWLocator
+            scoped_locator = isinstance(scope, _PWLocator)
+        except Exception:
+            scoped_locator = False
+        if scoped_locator:
+            # 循环项/重复项根（Locator）内：相对路径；Page / FrameLocator：文档内路径（不补 .）
             if sel.startswith("/"):
                 sel = "." + sel
             elif not sel.startswith("."):
                 sel = "./" + sel
-        loc = root.locator("xpath=" + sel)
+        loc = scope.locator("xpath=" + sel)
     else:
-        loc = root.locator(sel)
+        loc = scope.locator(sel)
     if use_nth:
         try:
             n = int(target.get("nth", 0) or 0)

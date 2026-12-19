@@ -1,5 +1,5 @@
 // 模板库
-import { api, el, ic, toast } from '../lib/ui.js?v=20261219e';
+import { api, el, ic, toast } from '../lib/ui.js?v=20261219f';
 
 export const fullscreen = false;
 

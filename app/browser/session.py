@@ -16,6 +16,48 @@ PREVIEW_JS = (_HERE / "preview_probe.js").read_text(encoding="utf-8")
 PICK_INPAGE_JS = (_HERE / "pick_inpage.js").read_text(encoding="utf-8")
 SCAN_JS = (_HERE / "scan_page.js").read_text(encoding="utf-8")
 
+# 计算元素在所属文档内的稳定 CSS 路径（iframe 路径登记用）
+CSS_PATH_JS = r"""(el) => {
+  const esc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+  const cleanCls = (e, n) => Array.from(e.classList || []).filter(c => /^[A-Za-z_-][\w-]*$/.test(c)).slice(0, n);
+  if (!el || el.nodeType !== 1) return '';
+  if (el.id) {
+    try { if (document.querySelectorAll('#' + esc(el.id)).length === 1) return '#' + esc(el.id); } catch (e) {}
+  }
+  const parts = [];
+  let cur = el;
+  while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+    let part = cur.tagName.toLowerCase();
+    if (cur.id) { parts.unshift('#' + esc(cur.id)); break; }
+    const cls = cleanCls(cur, 2);
+    if (cls.length) part += '.' + cls.map(esc).join('.');
+    const parent = cur.parentElement;
+    if (parent) {
+      const sameTag = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
+      if (sameTag.length > 1) part += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
+    }
+    parts.unshift(part);
+    try { if (document.querySelectorAll(parts.join(' > ')).length === 1) break; } catch (e) {}
+    cur = parent;
+  }
+  return parts.join(' > ');
+}"""
+PREVIEW_CLEAR_JS = r"""() => {
+  try { if (typeof window.__wbPvCleanup === 'function') window.__wbPvCleanup(); } catch (e) {}
+  const s = document.getElementById('__wb_pv_layer');
+  if (s) s.remove();
+  window.__wbPvCleanup = null;
+}"""
+IFRAME_HIT_JS = (
+    "([x, y]) => {\n"
+    "  const pathOf = " + CSS_PATH_JS + ";\n"
+    "  const el = document.elementFromPoint(x, y);\n"
+    "  if (!el || el.tagName !== 'IFRAME') return null;\n"
+    "  const r = el.getBoundingClientRect();\n"
+    "  return { iframe: true, sel: pathOf(el), lx: r.left + (el.clientLeft || 0), ly: r.top + (el.clientTop || 0) };\n"
+    "}"
+)
+
 # CDP key 映射：key -> (windowsVirtualKeyCode, code, text)
 _KEY_MAP = {
     "Enter": (13, "Enter", "\r"),
@@ -327,38 +369,285 @@ class BrowserSession:
             return await self.page.content()
         return ""
 
-    # ---------------- probe / input ----------------
-    async def probe(self, x: float, y: float, root_selector: str | None = None):
-        """在 (x, y) 视口坐标处探测元素，返回选择器/相似元素组等信息。"""
+    # ---------------- probe / preview / inpage pick（支持 iframe 链） ----------------
+    @staticmethod
+    def _norm_frames(frames) -> list[str]:
+        if not frames:
+            return []
+        if isinstance(frames, str):
+            frames = [frames]
+        out = []
+        for x in frames:
+            v = str(x or "").strip()
+            if v:
+                out.append(v)
+        return out
+
+    async def _resolve_frame(self, frames):
+        """按 iframe 选择器链（外层→内层）解析目标 Frame，返回 (frame, offset_x, offset_y)。
+        offset 为最内层 iframe 内容框在顶层页面视口里的左上角坐标。"""
+        if not self.page:
+            return None
+        frame = self.page.main_frame
+        ox = oy = 0.0
+        for sel in self._norm_frames(frames):
+            if frame is None:
+                return None
+            try:
+                handle = await frame.locator(str(sel)).first.element_handle(timeout=1800)
+                if handle is None:
+                    return None
+                info = await frame.evaluate(
+                    "(el) => { const r = el.getBoundingClientRect(); return { x: r.left + (el.clientLeft || 0), y: r.top + (el.clientTop || 0) }; }",
+                    handle,
+                )
+                ox += float((info or {}).get("x") or 0)
+                oy += float((info or {}).get("y") or 0)
+                child = await handle.content_frame()
+                if child is None:
+                    return None
+                frame = child
+            except Exception:
+                return None
+        return (frame, ox, oy) if frame is not None else None
+
+    async def _frame_chain(self) -> list:
+        """列出页面内全部可访问 frame 及其 iframe 选择器路径（用于注入/清理页内脚本）。"""
+        out: list = []
+        if not self.page:
+            return out
         try:
-            return await self.page.evaluate(PROBE_JS, [float(x), float(y), root_selector or ""])
+            main = self.page.main_frame
+        except Exception:
+            return out
+
+        async def walk(frame, path: list, depth: int) -> None:
+            out.append((frame, path))
+            if depth >= 5:
+                return
+            try:
+                children = list(frame.child_frames)
+            except Exception:
+                children = []
+            for ch in children:
+                try:
+                    if ch.is_detached():
+                        continue
+                except Exception:
+                    continue
+                sel = ""
+                try:
+                    handle = await ch.frame_element()
+                    sel = await frame.evaluate(CSS_PATH_JS, handle)
+                except Exception:
+                    sel = ""
+                if not sel:
+                    continue
+                await walk(ch, path + [str(sel)], depth + 1)
+
+        await walk(main, [], 0)
+        return out
+
+    @staticmethod
+    def _finish_probe(info, frames, ox, oy):
+        if not isinstance(info, dict):
+            return None
+        info["frames"] = list(frames or [])
+        rect = info.get("rect")
+        if isinstance(rect, dict) and (ox or oy):
+            info["rect"] = {
+                "x": int(round(float(rect.get("x") or 0) + ox)),
+                "y": int(round(float(rect.get("y") or 0) + oy)),
+                "w": int(rect.get("w") or 0),
+                "h": int(rect.get("h") or 0),
+            }
+        return info
+
+    async def probe(self, x: float, y: float, root_selector: str | None = None, frames=None):
+        """在视口坐标 (x, y) 处探测元素（返回选择器/相似组/iframe 路径）。
+        frames 为空：坐标为顶层页面坐标，自动进入坐标下的 iframe（最多 5 层）；
+        frames 非空：坐标为最内层 frame 内坐标，直接在该 frame 评估。"""
+        frames = self._norm_frames(frames)
+        try:
+            if frames:
+                resolved = await self._resolve_frame(frames)
+                if not resolved:
+                    return None
+                frame, ox, oy = resolved
+                info = await frame.evaluate(PROBE_JS, [float(x), float(y), root_selector or "", None])
+                return self._finish_probe(info, frames, ox, oy)
+            frame = self.page.main_frame
+            cx, cy = float(x), float(y)
+            ox = oy = 0.0
+            path: list[str] = []
+            for _ in range(5):
+                if frame is None:
+                    break
+                try:
+                    hit = await frame.evaluate(IFRAME_HIT_JS, [cx, cy])
+                except Exception:
+                    hit = None
+                if not hit or not hit.get("sel"):
+                    break
+                sel = str(hit.get("sel") or "")
+                child = None
+                try:
+                    handle = await frame.locator(sel).first.element_handle(timeout=1200)
+                    if handle is not None:
+                        child = await handle.content_frame()
+                except Exception:
+                    child = None
+                if child is None:
+                    break
+                lx = float(hit.get("lx") or 0)
+                ly = float(hit.get("ly") or 0)
+                cx -= lx
+                cy -= ly
+                ox += lx
+                oy += ly
+                path.append(sel)
+                frame = child
+            info = await frame.evaluate(PROBE_JS, [cx, cy, root_selector or "", None])
+            return self._finish_probe(info, path, ox, oy)
         except Exception:
             return None
 
-    async def probe_nav(self, selector: str, direction: str, root_selector: str | None = None):
-        """选点键盘导航：按现有元素选择器移动到父/子/兄弟元素并返回同样的探测信息。"""
+    async def probe_nav(self, selector: str, direction: str, root_selector: str | None = None, frames=None):
+        """选点键盘导航：按现有元素选择器移动到父/子/兄弟元素并返回同样的探测信息（支持 iframe 内元素）。"""
+        frames = self._norm_frames(frames)
         try:
-            return await self.page.evaluate(
+            if frames:
+                resolved = await self._resolve_frame(frames)
+                if not resolved:
+                    return None
+                frame, ox, oy = resolved
+            else:
+                frame, ox, oy = self.page.main_frame, 0.0, 0.0
+            info = await frame.evaluate(
                 PROBE_JS, [0, 0, root_selector or "", {"selector": selector, "dir": direction}]
             )
+            return self._finish_probe(info, frames, ox, oy)
         except Exception:
             return None
 
+    @staticmethod
+    def _shift_preview(res: dict, ox: float, oy: float, vw: int, vh: int) -> None:
+        """把 frame 内坐标平移到顶层视口，并按顶层视口重新计算可见性。"""
+        def shift(r):
+            if not isinstance(r, dict):
+                return r
+            return {
+                "x": int(round(float(r.get("x") or 0) + ox)),
+                "y": int(round(float(r.get("y") or 0) + oy)),
+                "w": int(r.get("w") or 0),
+                "h": int(r.get("h") or 0),
+            }
+
+        def inview(r) -> bool:
+            return bool(r) and r["w"] > 0 and r["h"] > 0 and r["x"] + r["w"] > 0 and r["y"] + r["h"] > 0 and r["x"] < vw and r["y"] < vh
+
+        primary = res.get("primary")
+        pidx = primary.get("index") if isinstance(primary, dict) else None
+        if isinstance(primary, dict) and primary.get("rect"):
+            primary["rect"] = shift(primary["rect"])
+        if res.get("rootRect"):
+            res["rootRect"] = shift(res["rootRect"])
+        kept = []
+        dropped = 0
+        for m in res.get("matches") or []:
+            if not isinstance(m, dict):
+                continue
+            if m.get("rect"):
+                m["rect"] = shift(m["rect"])
+            if m.get("index") == pidx or (m.get("rect") and inview(m["rect"])):
+                kept.append(m)
+            else:
+                dropped += 1
+        res["matches"] = kept
+        if dropped:
+            res["offscreen"] = int(res.get("offscreen") or 0) + dropped
+        pin = bool(isinstance(primary, dict) and inview(primary.get("rect")))
+        res["primaryInView"] = pin
+        res["outside"] = (not pin) and bool(res.get("total"))
+
     async def preview_selector(self, opts: dict):
-        """选择器预览：在当前页面（可限定范围根）匹配选择器，返回视口坐标供投屏高亮。
-        有头模式额外把高亮框直接画进真实页面（in_page=true），并把 inPage 告知前端避免重复绘制。"""
+        """选择器预览：在当前页面或指定 iframe 内匹配选择器，返回顶层视口坐标供投屏高亮。
+        有头/桌面模式额外把高亮框直接画进对应文档（iframe 内画的框会随 iframe 自己滚动跟随）。"""
         cfg = dict(opts or {})
-        if not cfg.get("clear"):
-            cfg["in_page"] = not self.headless
+        frames = self._norm_frames(cfg.get("frames"))
+        cfg.pop("frames", None)
+        # 清除所有 frame 内上一次的预览层（包括上次在 iframe 内画的）
         try:
-            return await self.page.evaluate(PREVIEW_JS, cfg)
+            chain = await self._frame_chain()
+        except Exception:
+            chain = []
+        for fr, _path in chain:
+            with contextlib.suppress(Exception):
+                await fr.evaluate(PREVIEW_CLEAR_JS)
+        if cfg.get("clear"):
+            return {"ok": True, "cleared": True}
+        cfg["in_page"] = not self.headless
+        if frames:
+            resolved = await self._resolve_frame(frames)
+            if not resolved:
+                return {
+                    "ok": False, "error": "未找到 iframe：" + " > ".join(frames)[:140],
+                    "total": 0, "matches": [], "primary": None, "rootCount": 0, "frames": frames, "inFrame": True,
+                }
+            frame, ox, oy = resolved
+            try:
+                res = await frame.evaluate(PREVIEW_JS, cfg)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": "预览失败：" + str(exc).splitlines()[0][:120], "frames": frames, "inFrame": True}
+            if not isinstance(res, dict):
+                return {"ok": False, "error": "预览失败", "frames": frames, "inFrame": True}
+            if res.get("ok") and res.get("total") is not None:
+                try:
+                    vp = await self.page.evaluate("() => ({ w: window.innerWidth || 1280, h: window.innerHeight || 800 })")
+                except Exception:
+                    vp = {"w": VIEWPORT_W, "h": VIEWPORT_H}
+                self._shift_preview(res, ox, oy, int(vp.get("w") or VIEWPORT_W), int(vp.get("h") or VIEWPORT_H))
+            res["inFrame"] = True
+            res["frames"] = frames
+            res["frameOffset"] = {"x": int(round(ox)), "y": int(round(oy))}
+            return res
+        try:
+            res = await self.page.evaluate(PREVIEW_JS, cfg)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": "预览失败：" + str(exc).splitlines()[0][:120]}
+        if isinstance(res, dict):
+            res["inFrame"] = False
+            res["frames"] = []
+        return res
 
     async def inpage_picker(self, cfg: dict):
-        """有头模式在真实页面内启停选点高亮脚本。"""
-        with contextlib.suppress(Exception):
-            await self.page.evaluate(PICK_INPAGE_JS, cfg or {})
+        """有头/桌面模式在真实页面（含所有 iframe）启停选点高亮脚本；
+        cfg.focus 时把键盘导航高亮框移到指定 frame 内的新元素。"""
+        cfg = cfg or {}
+        if cfg.get("clear"):
+            try:
+                chain = await self._frame_chain()
+            except Exception:
+                chain = []
+            for frame, _path in chain:
+                with contextlib.suppress(Exception):
+                    await frame.evaluate(PICK_INPAGE_JS, {"clear": True})
+            return
+        if cfg.get("focus"):
+            frames = self._norm_frames(cfg.get("frames"))
+            resolved = await self._resolve_frame(frames)
+            if resolved:
+                with contextlib.suppress(Exception):
+                    await resolved[0].evaluate(PICK_INPAGE_JS, {"focus": cfg.get("focus")})
+            return
+        root = cfg.get("root") or ""
+        try:
+            chain = await self._frame_chain()
+        except Exception:
+            chain = []
+        for frame, path in chain:
+            with contextlib.suppress(Exception):
+                await frame.evaluate(PICK_INPAGE_JS, {"root": root, "frames": path})
 
     async def _on_inpage_event(self, payload):
         """真实页面内选点脚本回传事件（JSON 字符串）。"""

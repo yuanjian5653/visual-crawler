@@ -124,6 +124,20 @@ def main():
     check("jd 规格选项子表 sku_options 2 列",
           [c["key"] for c in jd_schema["subtables"].get("sku_options", {}).get("columns", [])] == ["opt_type", "opt_values"], str(jd_schema["subtables"]))
 
+    # iframe 路径（frames）校验
+    frflow = {"version": 1, "flow": [
+        {"id": "f_open", "type": "open", "title": "打开", "url": "https://example.com/"},
+        {"id": "f_click", "type": "click", "title": "点击", "target": {"selector_type": "css", "selector": "button", "nth": 0, "within": "page", "frames": [" #frameA ", "", "iframe#b"]}},
+    ]}
+    ff, _fs, fe = validate_flow(frflow, {})
+    check("frames 合法时校验通过并清理空白", fe == [] and ff["flow"][1]["target"]["frames"] == ["#frameA", "iframe#b"], str((fe, ff["flow"][1]["target"].get("frames"))))
+    badfr = {"version": 1, "flow": [{"id": "b_click", "type": "click", "title": "点击", "target": {"selector_type": "css", "selector": "a", "nth": 0, "within": "page", "frames": "iframe"}}]}
+    _, _, efr = validate_flow(badfr, {})
+    check("frames 非数组被拒绝", any("frames" in x for x in efr), str(efr))
+    badfr2 = {"version": 1, "flow": [{"id": "b_click", "type": "click", "title": "点击", "target": {"selector_type": "css", "selector": "a", "nth": 0, "within": "page", "frames": ["iframe", 3]}}]}
+    _, _, efr2 = validate_flow(badfr2, {})
+    check("frames 含非字符串被拒绝", any("frames" in x for x in efr2), str(efr2))
+
     # 非法流程：mode=var 缺变量名 / 非法 within / 负数 wait_ms
     badv = {"version": 1, "flow": [{"id": "a", "type": "extract", "title": "提取", "table": "main",
                                     "fields": [{"key": "k", "name": "K", "mode": "var"}]}]}
@@ -441,7 +455,7 @@ def main():
         p = web / rel
         check(f"web/{rel} 存在且非空", p.exists() and p.stat().st_size > 200)
     check("index.html 引用 app.js 与 style.css", "/static/app.js" in (web / "index.html").read_text(encoding="utf-8") and "/static/style.css" in (web / "index.html").read_text(encoding="utf-8"))
-    for keyword, f in [("class Screencast", "components/screencast.js"), ("onDrop", "components/flow_canvas.js"), ("autodetect", "views/editor.js"), ("api/runs", "views/run.js")]:
+    for keyword, f in [("class Screencast", "components/screencast.js"), ("onDrop", "components/flow_canvas.js"), ("autodetect", "views/editor.js"), ("api/runs", "views/run.js"), ("commitHistory", "views/editor.js"), ("resolveTargetFrames", "views/editor.js"), ("frame-in", "views/editor.js")]:
         check(f"{f} 含关键实现 {keyword}", keyword in (web / f).read_text(encoding="utf-8"))
 
     # ---------------- 收尾 ----------------

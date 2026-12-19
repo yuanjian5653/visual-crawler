@@ -1,6 +1,8 @@
 // 有头模式页面内选点：在真实浏览器窗口里直接悬停高亮、点击选中（Esc 取消）。
 // 选中后通过 Playwright 绑定的 window.__wbPickEvent 回传坐标，服务端再复用 pick_probe.js 计算元素信息。
 (cfg) => {
+  // 脚本被注入到每个 iframe 文档时带上该 frame 的 iframe 选择器路径（外层→内层），事件里原样回传
+  const MY_FRAMES = (cfg && Array.isArray(cfg.frames)) ? cfg.frames.slice() : [];
   // 键盘导航（↑父级 ↓子级 ←→兄弟）：只移动高亮框到新元素，不重装脚本
   if (cfg && cfg.focus) {
     const cur = window.__wbInpagePicker;
@@ -45,7 +47,8 @@
     let id = '';
     try { id = el.id ? '#' + el.id : ''; } catch (e) { id = ''; }
     const txt = ((el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim().slice(0, 36);
-    return `<${el.tagName.toLowerCase()}${id}${cls}>${txt ? ' “' + txt + '”' : ''} · 点击选取 · Esc 取消`;
+    const fr = MY_FRAMES.length ? 'iframe 内 · ' : '';
+    return `${fr}<${el.tagName.toLowerCase()}${id}${cls}>${txt ? ' “' + txt + '”' : ''} · 点击选取 · Esc 取消`;
   }
 
   function pickAt(x, y) {
@@ -109,6 +112,7 @@
   }
 
   function send(obj) {
+    if (MY_FRAMES.length && obj && typeof obj === 'object' && obj.frames === undefined) obj.frames = MY_FRAMES;
     const text = JSON.stringify(obj);
     try {
       if (typeof window.__wbPickEvent === 'function') { window.__wbPickEvent(text); return; }

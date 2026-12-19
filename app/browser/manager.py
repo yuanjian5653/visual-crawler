@@ -138,15 +138,15 @@ class EditorSession:
         self.last_nav = None
         return self._nav_msg()
 
-    async def probe(self, x: float, y: float, root_selector: str | None = None) -> dict | None:
-        return await self.session.probe(x, y, root_selector)
+    async def probe(self, x: float, y: float, root_selector: str | None = None, frames=None) -> dict | None:
+        return await self.session.probe(x, y, root_selector, frames)
 
-    async def probe_nav(self, selector: str, direction: str, root_selector: str | None = None) -> dict | None:
-        info = await self.session.probe_nav(selector, direction, root_selector)
-        # 有头/内嵌模式：键盘导航（↑父级 ↓子级 ←→兄弟）后让真实页面里的选点框跟随到新元素
+    async def probe_nav(self, selector: str, direction: str, root_selector: str | None = None, frames=None) -> dict | None:
+        info = await self.session.probe_nav(selector, direction, root_selector, frames)
+        # 有头/内嵌模式：键盘导航（↑父级 ↓子级 ←→兄弟）后让真实页面里的选点框跟随到新元素（可能在 iframe 内）
         if info and self.headed:
             with contextlib.suppress(Exception):
-                await self.session.inpage_picker({"focus": info.get("selector") or ""})
+                await self.session.inpage_picker({"focus": info.get("selector") or "", "frames": info.get("frames") or []})
         return info
 
     async def preview_selector(self, opts: dict) -> dict:
@@ -222,7 +222,7 @@ class EditorSession:
             except Exception:
                 return
             try:
-                info = await self.session.probe(x, y, self.inpage_root or None)
+                info = await self.session.probe(x, y, self.inpage_root or None, msg.get("frames") or None)
             except Exception:
                 info = None
             if info:
@@ -236,7 +236,7 @@ class EditorSession:
         except Exception:
             return
         try:
-            info = await self.session.probe(x, y, self.inpage_root or None)
+            info = await self.session.probe(x, y, self.inpage_root or None, msg.get("frames") or None)
         except Exception:
             info = None
         self.hub.event({"t": "inpage_pick", "info": info})

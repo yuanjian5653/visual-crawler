@@ -167,6 +167,16 @@ def _validate_target(t: Any, where: str, errors: list[str], required: bool = Tru
         int(t.get("nth", 0) or 0)
     except Exception:
         errors.append(f"{where}：nth 必须为整数")
+    if "frames" in t and t.get("frames") is not None:
+        fr = t.get("frames")
+        if not isinstance(fr, list) or any(not isinstance(x, str) for x in fr):
+            errors.append(f"{where}：frames 必须是 iframe 选择器字符串数组")
+        else:
+            cleaned = [x.strip() for x in fr if x.strip()]
+            if cleaned:
+                t["frames"] = cleaned
+            else:
+                t.pop("frames", None)
 
 
 def _validate_fields(fields: Any, where: str, errors: list[str], seen_keys: set[str]) -> None:
