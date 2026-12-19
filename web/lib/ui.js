@@ -1,5 +1,5 @@
 // 通用 UI 工具：api / DOM 构造 / 图标 / toast / modal / 格式化
-import { icon } from './icons.js?v=20261219c';
+import { icon } from './icons.js?v=20261219d';
 
 export async function api(method, path, body) {
   const opts = { method, headers: {} };

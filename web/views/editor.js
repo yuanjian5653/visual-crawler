@@ -1,8 +1,8 @@
 // 流程编辑器：嵌套块画布 + 属性面板 + 实时投屏选点 + 启发式自动识别 + 调试
-import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219c';
-import { Screencast } from '../components/screencast.js?v=20261219c';
-import { DesktopPreview } from '../components/desktop_preview.js?v=20261219c';
-import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219c';
+import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219d';
+import { Screencast } from '../components/screencast.js?v=20261219d';
+import { DesktopPreview } from '../components/desktop_preview.js?v=20261219d';
+import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219d';
 
 export const fullscreen = true;
 
@@ -80,6 +80,7 @@ export async function render(app, { taskId }) {
   const btnRunTo = el('button', { class: 'btn small', onclick: () => debugRun('to_node'), title: '从流程开头执行，直到当前选中节点结束' }, ic('step'), '运行到选中');
   const btnRun = el('button', { class: 'btn small live', onclick: runTask, title: '保存并正式运行任务', 'aria-label': '运行任务' }, ic('play'), '运行');
   const btnDom = el('button', { class: 'btn small ghost', onclick: showDom, title: '查看当前页面 HTML 快照' }, ic('code'), 'DOM');
+  const btnSettings = el('button', { class: 'btn small ghost', onclick: openSettings, title: '运行设置：请求间隔 / 节点重试 / 跨运行去重', 'aria-label': '运行设置' }, ic('edit'), '设置');
   const headedChk = el('input', { type: 'checkbox' });
   headedChk.checked = isDesktopMode() || !settings().headless;
   if (isDesktopMode()) headedChk.disabled = true;
@@ -91,7 +92,7 @@ export async function render(app, { taskId }) {
     el('span', { class: 'spacer' }),
     btnSave, btnAuto,
     el('span', { class: 'ed-toolgroup' }, btnTest, btnRunTo),
-    btnRun, btnDom,
+    btnRun, btnSettings, btnDom,
     el('label', {
       class: 'switch',
       title: isDesktopMode()
@@ -708,6 +709,52 @@ export async function render(app, { taskId }) {
       toast('已保存', 'ok');
       return true;
     } catch (e) { toast(e.message, 'err', 4500); return false; }
+  }
+
+  // 运行设置：请求间隔 / 随机抖动 / 节点重试 / 跨运行去重（保存在 task.settings，点工具栏「保存」后生效）
+  function openSettings() {
+    const s = task.settings || (task.settings = {});
+    s.dedup = Object.assign({ main: [], across_runs: false }, s.dedup || {});
+    if (!Array.isArray(s.dedup.main)) s.dedup.main = [];
+    const mkNum = (label, key, min, max, hint) => {
+      const inp = el('input', { class: 'input', type: 'number', value: s[key] ?? 0, min: String(min), max: String(max) });
+      return { inp, node: el('label', { class: 'field' }, el('span', { class: 'lbl' }, label), inp, hint ? el('div', { class: 'muted small' }, hint) : null) };
+    };
+    const fDelay = mkNum('请求间隔（毫秒）', 'action_delay_ms', 0, 60000, '每个节点执行前的等待时间，过快容易触发站点风控');
+    const fJitter = mkNum('随机抖动（毫秒）', 'action_delay_jitter_ms', 0, 30000, '在请求间隔上额外加 0～该值的随机等待，避免固定节拍');
+    const fRetry = mkNum('节点失败重试次数', 'retry_times', 0, 5, '节点超时 / 元素未找到 / 点击失败时自动重试（0 = 不重试）');
+    const fRetryDelay = mkNum('重试间隔（毫秒）', 'retry_delay_ms', 0, 30000);
+    const fTimeout = mkNum('默认超时（毫秒）', 'default_timeout_ms', 1000, 120000, '节点未单独设置超时时的默认等待上限');
+    const dedupInp = el('input', { class: 'input', value: (s.dedup.main || []).join(', '), placeholder: '例如：link 或 link, title' });
+    const acrossChk = el('input', { type: 'checkbox' });
+    acrossChk.checked = !!s.dedup.across_runs;
+    const body = el('div', { class: 'settings-modal' },
+      el('div', { class: 'sect-title' }, '请求节奏'),
+      fDelay.node, fJitter.node,
+      el('div', { class: 'sect-title' }, '失败重试'),
+      fRetry.node, fRetryDelay.node, fTimeout.node,
+      el('div', { class: 'sect-title' }, '去重'),
+      el('label', { class: 'field' }, el('span', { class: 'lbl' }, '主表去重字段（逗号分隔，留空不去重）'), dedupInp,
+        el('div', { class: 'muted small' }, '字段 key 相同的行只保留一条；在循环详情页时通常填 link')),
+      el('label', { class: 'row small', style: { gap: '8px', marginTop: '6px' } }, acrossChk,
+        el('span', null, '跨运行去重：同一任务历史运行已采过的行直接跳过（适合每天增量采集）')),
+    );
+    openModal('运行设置', body, [
+      { label: '取消' },
+      { label: '保存设置', class: 'primary', onClick: (close) => {
+        const iv = (x, def) => { const n = Number(x.inp.value); return Number.isFinite(n) ? Math.round(n) : def; };
+        s.action_delay_ms = Math.max(0, Math.min(60000, iv(fDelay, 300)));
+        s.action_delay_jitter_ms = Math.max(0, Math.min(30000, iv(fJitter, 0)));
+        s.retry_times = Math.max(0, Math.min(5, iv(fRetry, 1)));
+        s.retry_delay_ms = Math.max(0, Math.min(30000, iv(fRetryDelay, 1000)));
+        s.default_timeout_ms = Math.max(1000, Math.min(120000, iv(fTimeout, 15000)));
+        s.dedup.main = String(dedupInp.value || '').split(/[,，\s]+/).map(x => x.trim()).filter(Boolean);
+        s.dedup.across_runs = !!acrossChk.checked;
+        markDirty();
+        close();
+        toast('运行设置已更新，记得点「保存」', 'ok');
+      } },
+    ]);
   }
 
   async function runTask() {

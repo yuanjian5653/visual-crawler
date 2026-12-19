@@ -225,6 +225,70 @@ def main():
     check("循环变量：内层弹出后只剩外层", lctx.get_var("v_series") == "" and lctx.get_var("v_category") == "手机")
     lctx.pop_loop()
 
+    # ---------------- 运行设置：重试 / 跨运行去重 / 断点 ----------------
+    section("运行设置：重试 / 跨运行去重 / 断点")
+    from app.flow import normalize_settings  # noqa: E402
+
+    dflt = normalize_settings({})
+    check(
+        "默认设置：retry_times=1 / retry_delay_ms=1000 / across_runs=False",
+        dflt["retry_times"] == 1 and dflt["retry_delay_ms"] == 1000 and dflt["dedup"]["across_runs"] is False,
+        str({k: dflt.get(k) for k in ("retry_times", "retry_delay_ms", "dedup")}),
+    )
+    _, ns, nerrs = validate_task_payload(
+        {"version": 1, "flow": []},
+        {"retry_times": 9, "retry_delay_ms": -5, "dedup": {"main": [" link ", "", "link", "title"], "across_runs": 1}},
+    )
+    check("设置规范化：retry_times 限制 0~5", not nerrs and ns["retry_times"] == 5, str(ns.get("retry_times")))
+    check("设置规范化：retry_delay_ms 下限 0", ns["retry_delay_ms"] == 0, str(ns.get("retry_delay_ms")))
+    check(
+        "设置规范化：dedup.main 去空去重、across_runs 转布尔",
+        ns["dedup"]["main"] == ["link", "title"] and ns["dedup"]["across_runs"] is True,
+        str(ns["dedup"]),
+    )
+
+    dedup_flow = {"version": 1, "flow": [
+        {"id": "d_open", "type": "open", "title": "打开", "url": "https://example.com", "wait_until": "domcontentloaded", "timeout_ms": 5000, "wait_after_ms": 0},
+    ]}
+    dedup_set = {"headless": True, "dedup": {"main": ["link"], "across_runs": True}}
+    d_task = db.create_task("去重任务", "", dedup_flow, dedup_set)
+    d_run1 = db.create_run(d_task["id"], dedup_flow, dedup_set)
+    c1 = DummyCtx(flow=dedup_flow, settings=dedup_set, run_id=d_run1["id"], task_id=d_task["id"])
+    c1.begin_row(); c1.add_main_values("main", {"title": "A", "link": "u/a"}); c1.end_row()
+    c1.begin_row(); c1.add_main_values("main", {"title": "A2", "link": "u/a"}); c1.end_row()
+    c1.begin_row(); c1.add_main_values("main", {"title": "B", "link": "u/b"}); c1.end_row()
+    c1.begin_row(); c1.add_main_values("main", {"title": "空键", "link": ""}); c1.end_row()
+    c1.finalize()
+    check("跨运行去重：首次运行正常落库（同 run 内去重）", [i["data"]["title"] for i in db.all_items(d_run1["id"])] == ["A", "B", "空键"], str([i["data"]["title"] for i in db.all_items(d_run1["id"])]))
+    d_run2 = db.create_run(d_task["id"], dedup_flow, dedup_set)
+    c2 = DummyCtx(flow=dedup_flow, settings=dedup_set, run_id=d_run2["id"], task_id=d_task["id"])
+    c2.begin_row(); c2.add_main_values("main", {"title": "A-re", "link": "u/a"}); c2.end_row()
+    c2.begin_row(); c2.add_main_values("main", {"title": "C", "link": "u/c"}); c2.end_row()
+    c2.finalize()
+    check("跨运行去重：历史已采键跳过、新键写入", [i["data"]["title"] for i in db.all_items(d_run2["id"])] == ["C"], str([i["data"]["title"] for i in db.all_items(d_run2["id"])]))
+    db.delete_task(d_task["id"])
+    with db.db() as conn:
+        left = conn.execute("SELECT COUNT(*) FROM task_dedupe").fetchone()[0]
+    check("删除任务级联清理去重键", left == 0, str(left))
+
+    ck_run = db.create_run(task["id"], bflow, bsettings)
+    cctx = DummyCtx(flow=bflow, settings=bsettings, run_id=ck_run["id"])
+    cctx.push_loop({"kind": "page", "index": 2, "node_id": "n_page"})
+    cctx.push_loop({"kind": "list", "index": 1, "node_id": "n_list"})
+    kb_inner = cctx.loop_checkpoint_key("n_inner")
+    cctx.pop_loop()
+    cctx.pop_loop()
+    kb_outer = cctx.loop_checkpoint_key("n_page")
+    check("断点键：嵌套循环带外层迭代号", kb_inner == "n_page@2/n_list@1/n_inner", kb_inner)
+    check("断点键：外层循环只用自己的节点 id", kb_outer == "n_page", kb_outer)
+    cctx.ckpt_mark(kb_outer, 2)
+    saved_ck = db.get_run(ck_run["id"])["checkpoint"]
+    check("断点写入 runs.checkpoint", '"n_page": 2' in (saved_ck or ""), str(saved_ck))
+    cctx.checkpoint = {"loops": {kb_outer: 2, kb_inner: 3}}
+    check("断点读取", cctx.ckpt_get(kb_outer) == 2 and cctx.ckpt_get(kb_inner) == 3 and cctx.ckpt_get("nope") == 0)
+    cctx.clear_checkpoint()
+    check("断点清除", (db.get_run(ck_run["id"])["checkpoint"] or "") == "")
+
     # ---------------- 日志 / 截图 ----------------
     section("日志与截图")
     db.add_log(rid, "info", "hello", "n1")

@@ -1,6 +1,6 @@
 // 运行结果页：以数据为中心（数据结构模型 + 明细表），附日志与失败截图；不再展示浏览器画面
-import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219c';
-import { DataModelView } from '../components/data_model.js?v=20261219c';
+import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219d';
+import { DataModelView } from '../components/data_model.js?v=20261219d';
 
 export const fullscreen = false;
 
@@ -140,6 +140,7 @@ export async function render(app, { runId }) {
     );
     const actions = el('div', { class: 'row run-actions' },
       running ? el('button', { class: 'btn small danger', onclick: stopRun, type: 'button' }, ic('stop'), '停止') : null,
+      (!isLive() && run.resumable) ? el('button', { class: 'btn small primary', onclick: resumeRun, type: 'button', title: '从上次中断处继续（跳过已完成的循环项 / 已翻过的页，数据接续到本次运行）' }, ic('play'), '继续运行') : null,
       run.task_exists === false ? null : el('a', { class: 'btn small', href: '#/editor/' + run.task_id }, ic('edit'), '编辑流程'),
       el('span', { class: 'export-group' },
         el('a', { href: `/api/runs/${run.id}/export?fmt=xlsx`, target: '_blank', title: '导出 Excel（主表 + 各子表）' }, ic('download'), 'Excel'),
@@ -317,6 +318,15 @@ export async function render(app, { runId }) {
   async function stopRun() {
     try { await api('POST', `/api/runs/${runId}/stop`); toast('已发送停止信号', 'ok'); setTimeout(poll, 400); }
     catch (e) { toast(e.message, 'err'); }
+  }
+
+  // 断点续跑：复用本次运行记录，从上次中断的循环迭代继续（已采数据保留，编号接续）
+  async function resumeRun() {
+    try {
+      await api('POST', `/api/runs/${runId}/resume`);
+      toast('已从断点继续运行', 'ok');
+      setTimeout(() => window.location.reload(), 120);
+    } catch (e) { toast(e.message, 'err', 4500); }
   }
 
   async function poll() {

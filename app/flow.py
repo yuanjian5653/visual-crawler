@@ -26,14 +26,27 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "default_timeout_ms": 15000,
     "action_delay_ms": 300,
     "action_delay_jitter_ms": 0,
+    # 节点失败自动重试：retry_times 次，每次间隔 retry_delay_ms
+    "retry_times": 1,
+    "retry_delay_ms": 1000,
     "subtables": {},
-    "dedup": {"main": []},
+    # dedup.main：主表去重字段；across_runs：跨运行去重（同一任务历史已采过的键跳过）
+    "dedup": {"main": [], "across_runs": False},
     "common_fields": ["title", "price", "link", "image", "shop", "sales"],
 }
 
 
 def new_node_id(prefix: str = "n") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+def _uniq_str(items: list) -> list[str]:
+    out: list[str] = []
+    for x in items or []:
+        v = str(x).strip()
+        if v and v not in out:
+            out.append(v)
+    return out
 
 
 def normalize_settings(settings: dict | None) -> dict:
@@ -44,9 +57,11 @@ def normalize_settings(settings: dict | None) -> dict:
     if not isinstance(s.get("subtables"), dict):
         s["subtables"] = {}
     if not isinstance(s.get("dedup"), dict):
-        s["dedup"] = {"main": []}
+        s["dedup"] = {"main": [], "across_runs": False}
     if not isinstance(s["dedup"].get("main"), list):
         s["dedup"]["main"] = []
+    s["dedup"]["main"] = _uniq_str(s["dedup"]["main"])
+    s["dedup"]["across_runs"] = bool(s["dedup"].get("across_runs"))
     if not isinstance(s.get("common_fields"), list):
         s["common_fields"] = list(DEFAULT_SETTINGS["common_fields"])
     try:
@@ -61,6 +76,14 @@ def normalize_settings(settings: dict | None) -> dict:
         s["action_delay_jitter_ms"] = max(0, int(s.get("action_delay_jitter_ms") or 0))
     except Exception:
         s["action_delay_jitter_ms"] = 0
+    try:
+        s["retry_times"] = max(0, min(5, int(s.get("retry_times") if s.get("retry_times") is not None else 1)))
+    except Exception:
+        s["retry_times"] = 1
+    try:
+        s["retry_delay_ms"] = max(0, min(30000, int(s.get("retry_delay_ms") if s.get("retry_delay_ms") is not None else 1000)))
+    except Exception:
+        s["retry_delay_ms"] = 1000
     s["headless"] = bool(s.get("headless"))
     return s
 

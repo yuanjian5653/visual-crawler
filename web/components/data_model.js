@@ -1,6 +1,6 @@
 // 数据结构模型（Power BI 模型视图风格）：主表 / 子表卡片只显示列标签，
 // 主表与子表用连线表达 1:N 关系（子表 parent_seq → 主表 seq）；点击表或列查看详细数据。
-import { api, el, ic } from '../lib/ui.js?v=20261219c';
+import { api, el, ic } from '../lib/ui.js?v=20261219d';
 
 const TYPE_ICON = { href: 'external', html: 'code', attr: 'code' };
 const MAX_ROWS = 200;

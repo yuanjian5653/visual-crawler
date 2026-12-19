@@ -288,20 +288,33 @@ async def h_loop_list(interp, node):
     if max_loops <= 0:
         max_loops = 500
     n = min(count, max_loops)
-    ctx.log(f"列表循环：共 {count} 项，本轮处理 {n} 项", "info", node.get("id", ""))
-    for i in range(n):
+    nid = node.get("id", "")
+    ck_key = ctx.loop_checkpoint_key(nid)
+    done = min(ctx.ckpt_get(ck_key), n)
+    if done >= n:
+        ctx.log(f"续跑：列表循环共 {n} 项均已完成，跳过", "info", nid)
+        return
+    if done > 0:
+        ctx.log(f"列表循环：共 {count} 项，本轮处理 {n} 项（续跑跳过前 {done} 项）", "info", nid)
+    else:
+        ctx.log(f"列表循环：共 {count} 项，本轮处理 {n} 项", "info", nid)
+    for i in range(done, n):
         if ctx.stop_event.is_set():
             raise StopRun()
         base_page = ctx.session.page
         root = loc_all.nth(i)
-        ctx.push_loop({"kind": "list", "index": i + 1, "root": root, "node_id": node.get("id")})
+        ctx.push_loop({"kind": "list", "index": i + 1, "root": root, "node_id": nid})
         ctx.begin_row()
+        stopped = False
         try:
             await interp.run(node.get("children") or [])
-        except (StopRun, StopAfter):
+        except StopRun:
+            stopped = True
+            raise
+        except StopAfter:
             raise
         except NodeError as exc:
-            ctx.log(f"列表第 {i + 1} 项执行失败，已跳过：{exc}", "warn", node.get("id", ""))
+            ctx.log(f"列表第 {i + 1} 项执行失败，已跳过：{exc}", "warn", nid)
         finally:
             # 若本轮在子步骤里打开了新标签页却没来得及返回，先切回本轮的基准页面，避免影响下一项
             try:
@@ -309,8 +322,14 @@ async def h_loop_list(interp, node):
                     await ctx.session.restore_to(base_page)
             except Exception:
                 pass
-            ctx.end_row()
+            # 用户停止时丢弃未完成的行（续跑时这一项会重做）；其余情况正常提交并记录断点
+            if stopped:
+                ctx.discard_row()
+            else:
+                ctx.end_row()
             ctx.pop_loop()
+            if not stopped:
+                ctx.ckpt_mark(ck_key, i + 1)
 
 
 async def _page_sig(page) -> str:
@@ -330,17 +349,72 @@ async def _scroll_height(page) -> int:
         return 0
 
 
+async def _click_next_page(ctx, node: dict, nid: str, timeout: int) -> bool:
+    """点击翻页按钮；返回是否点击成功（失败时记录原因日志，由调用方结束翻页）。"""
+    try:
+        nxt = _locator(ctx, node.get("next") or {})
+        if await nxt.count() == 0:
+            ctx.log("未找到翻页按钮，结束翻页", "info", nid)
+            return False
+        first = nxt.first
+        if not await first.is_visible():
+            ctx.log("翻页按钮不可见，结束翻页", "info", nid)
+            return False
+        try:
+            if await first.is_disabled():
+                ctx.log("翻页按钮已禁用，结束翻页", "info", nid)
+                return False
+        except Exception:
+            pass
+        await first.click(timeout=timeout)
+        return True
+    except NodeError:
+        return False
+    except Exception as exc:
+        ctx.log(f"点击翻页按钮失败，结束翻页：{_short(exc)}", "warn", nid)
+        return False
+
+
 async def h_loop_page(interp, node):
     ctx = ctx_of(interp)
     mode = node.get("mode", "click_next")
     max_pages = int(node.get("max_pages", 20) or 20)
     nid = node.get("id", "")
     children = node.get("children") or []
+    ck_key = ctx.loop_checkpoint_key(nid)
+    done = max(0, min(ctx.ckpt_get(ck_key), max_pages))
+    if done >= max_pages:
+        ctx.log(f"续跑：翻页循环共 {max_pages} 页均已完成，跳过", "info", nid)
+        return
+    resume_note = f"（续跑跳过前 {done} 页）" if done > 0 else ""
 
     if mode == "scroll":
         interval = int(node.get("scroll_interval_ms", node.get("wait_after_click_ms", 800)) or 800)
+
+        async def _scroll_once() -> bool:
+            before = await _scroll_height(ctx.page)
+            try:
+                await ctx.page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight || document.body.scrollHeight)")
+            except Exception:
+                pass
+            await _sleep_ms(interval)
+            after = await _scroll_height(ctx.page)
+            return after > before
+
+        if done > 0:
+            # 快进：无限滚动页面先滚动 done 次加载到上次所在位置，再从下一页继续处理
+            moved = 0
+            for _ in range(done):
+                if ctx.stop_event.is_set():
+                    raise StopRun()
+                if await _scroll_once():
+                    moved += 1
+                else:
+                    break
+            done = moved
+            ctx.log(f"续跑：滚动加载快进 {moved} 页", "info", nid)
         no_new = 0
-        for page_no in range(1, max_pages + 1):
+        for page_no in range(done + 1, max_pages + 1):
             if ctx.stop_event.is_set():
                 raise StopRun()
             ctx.page_no = page_no
@@ -350,16 +424,11 @@ async def h_loop_page(interp, node):
                 await interp.run(children)
             finally:
                 ctx.pop_loop()
+            ctx.ckpt_mark(ck_key, page_no)
             if page_no >= max_pages:
                 break
-            before = await _scroll_height(ctx.page)
-            try:
-                await ctx.page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight || document.body.scrollHeight)")
-            except Exception:
-                pass
-            await _sleep_ms(interval)
-            after = await _scroll_height(ctx.page)
-            if after <= before:
+            grew = await _scroll_once()
+            if not grew:
                 no_new += 1
                 if no_new >= 2:
                     ctx.log("滚动后页面高度未增加，结束滚动加载", "info", nid)
@@ -375,7 +444,10 @@ async def h_loop_page(interp, node):
         start = int(node.get("start_page", 1) or 1)
         wait_ms = int(node.get("wait_after_click_ms", 600))
         timeout = _settings_timeout(ctx, node)
-        for page_no in range(start, start + max_pages):
+        first_page = start + done
+        if done > 0:
+            ctx.log(f"续跑：URL 翻页从第 {first_page} 页继续{resume_note}", "info", nid)
+        for page_no in range(first_page, start + max_pages):
             if ctx.stop_event.is_set():
                 raise StopRun()
             ctx.page_no = page_no
@@ -395,6 +467,7 @@ async def h_loop_page(interp, node):
                 await interp.run(children)
             finally:
                 ctx.pop_loop()
+            ctx.ckpt_mark(ck_key, page_no - start + 1)
         return
 
     # click_next
@@ -402,8 +475,25 @@ async def h_loop_page(interp, node):
     wait_load = int(node.get("wait_load_ms", 10000))
     stop_if_repeat = node.get("stop_if_repeat", True)
     timeout = _settings_timeout(ctx, node)
+    start_page = 1
+    if done > 0:
+        # 快进：上一轮已完成前 done 页，从第 1 页连续点 next 追到第 done+1 页（只翻页，不处理数据）
+        moved = 0
+        for _ in range(done):
+            if ctx.stop_event.is_set():
+                raise StopRun()
+            await _sleep_ms(wait_ms)
+            try:
+                await ctx.page.wait_for_load_state("domcontentloaded", timeout=wait_load)
+            except Exception:
+                pass
+            if not await _click_next_page(ctx, node, nid, timeout):
+                break
+            moved += 1
+        start_page = moved + 1
+        ctx.log(f"续跑：翻页快进到第 {start_page} 页（已完成 {moved} 页）", "info", nid)
     prev_sig = None
-    for page_no in range(1, max_pages + 1):
+    for page_no in range(start_page, max_pages + 1):
         if ctx.stop_event.is_set():
             raise StopRun()
         if page_no > 1:
@@ -412,7 +502,7 @@ async def h_loop_page(interp, node):
                 await ctx.page.wait_for_load_state("domcontentloaded", timeout=wait_load)
             except Exception:
                 pass
-            if stop_if_repeat:
+            if stop_if_repeat and prev_sig is not None:
                 sig = await _page_sig(ctx.page)
                 if sig == prev_sig:
                     ctx.log("翻页后页面内容与上一页相同，结束翻页", "info", nid)
@@ -424,29 +514,11 @@ async def h_loop_page(interp, node):
             await interp.run(children)
         finally:
             ctx.pop_loop()
+        ctx.ckpt_mark(ck_key, page_no)
         prev_sig = await _page_sig(ctx.page)
         if page_no >= max_pages:
             break
-        try:
-            nxt = _locator(ctx, node.get("next") or {})
-            if await nxt.count() == 0:
-                ctx.log("未找到翻页按钮，结束翻页", "info", nid)
-                break
-            first = nxt.first
-            if not await first.is_visible():
-                ctx.log("翻页按钮不可见，结束翻页", "info", nid)
-                break
-            try:
-                if await first.is_disabled():
-                    ctx.log("翻页按钮已禁用，结束翻页", "info", nid)
-                    break
-            except Exception:
-                pass
-            await first.click(timeout=timeout)
-        except NodeError:
-            break
-        except Exception as exc:
-            ctx.log(f"点击翻页按钮失败，结束翻页：{_short(exc)}", "warn", nid)
+        if not await _click_next_page(ctx, node, nid, timeout):
             break
 
 

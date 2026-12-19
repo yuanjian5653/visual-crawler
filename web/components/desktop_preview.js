@@ -2,7 +2,7 @@
 // 用真实的原生 WebContentsView 替代投屏 canvas；编辑器通过 WebSocket 接收调试/导航事件。
 // 内嵌页面由 Electron 直接渲染，用户在其上点击/滚动/输入零转发延迟；
 // 选点、高亮、预览由 Python 后端通过 CDP 接入同一页面执行，画面直接呈现在内嵌视图中。
-import { el } from '../lib/ui.js?v=20261219c';
+import { el } from '../lib/ui.js?v=20261219d';
 
 export class DesktopPreview {
   constructor(host, opts = {}) {

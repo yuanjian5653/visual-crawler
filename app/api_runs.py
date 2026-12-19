@@ -25,6 +25,19 @@ class RunIn(BaseModel):
 
 def _run_detail(run: dict) -> dict:
     run["schema"] = collect_schema(run.get("flow_snapshot") or {}, run.get("settings_snapshot") or {})
+    ck_raw = run.get("checkpoint") or ""
+    ck: dict = {}
+    if isinstance(ck_raw, dict):
+        ck = ck_raw
+    elif isinstance(ck_raw, str) and ck_raw.strip():
+        try:
+            ck = json.loads(ck_raw)
+        except Exception:
+            ck = {}
+    loops = ck.get("loops") if isinstance(ck, dict) else None
+    resume_info = {"loops": loops or {}, "pages": int(ck.get("pages") or 0) if isinstance(ck, dict) else 0} if loops else {}
+    run["resume_info"] = resume_info
+    run["resumable"] = bool(resume_info) and run.get("status") in ("failed", "stopped")
     return run
 
 
@@ -70,6 +83,28 @@ def api_stop_run(run_id: int):
         raise HTTPException(404, "运行记录不存在")
     run_manager.stop(run_id)
     return {"ok": True}
+
+
+@router.post("/runs/{run_id}/resume")
+async def api_resume_run(run_id: int):
+    """断点续跑：复用原运行记录（已采数据保留），跳过已完成的循环迭代继续执行。"""
+    run = db.get_run(run_id)
+    if not run:
+        raise HTTPException(404, "运行记录不存在")
+    if run["status"] in ("queued", "running"):
+        raise HTTPException(400, "任务正在运行中，无需继续")
+    ck_raw = run.get("checkpoint") or ""
+    ck: dict = {}
+    if isinstance(ck_raw, str) and ck_raw.strip():
+        try:
+            ck = json.loads(ck_raw)
+        except Exception:
+            ck = {}
+    if not (isinstance(ck, dict) and ck.get("loops")):
+        raise HTTPException(400, "该运行没有可续跑的断点（只有包含列表/翻页循环且中途失败或停止的运行才支持继续）")
+    db.update_run(run_id, status="queued", error="", finished_at=None)
+    await run_manager.submit(run_id, resume=True)
+    return {"ok": True, "run_id": run_id, "status": "queued"}
 
 
 @router.get("/runs/{run_id}/logs")

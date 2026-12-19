@@ -61,7 +61,15 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at TEXT,
   finished_at TEXT,
   error TEXT DEFAULT '',
-  stats TEXT DEFAULT '{}'
+  stats TEXT DEFAULT '{}',
+  checkpoint TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS task_dedupe (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  dedup_key TEXT NOT NULL,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, dedup_key)
 );
 CREATE TABLE IF NOT EXISTS run_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +111,10 @@ CREATE INDEX IF NOT EXISTS idx_logs_run ON run_logs(run_id, id);
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)
+        # 旧库迁移：runs.checkpoint（断点续跑进度 JSON）
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+        if "checkpoint" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN checkpoint TEXT DEFAULT ''")
 
 
 def _json_loads(s: str | None, default):
@@ -244,7 +256,7 @@ def create_run(task_id: int, flow: dict, settings: dict) -> dict:
     return get_run(rid)
 
 
-_RUN_FIELDS = {"status", "started_at", "finished_at", "error", "stats"}
+_RUN_FIELDS = {"status", "started_at", "finished_at", "error", "stats", "checkpoint"}
 
 
 def update_run(run_id: int, **fields) -> None:
@@ -355,6 +367,22 @@ def count_items(run_id: int, table: str = "main") -> int:
         return conn.execute(
             "SELECT COUNT(*) FROM subtable_rows WHERE run_id=? AND table_name=?", (run_id, tname)
         ).fetchone()[0]
+
+
+def max_item_seq(run_id: int) -> int:
+    with db() as conn:
+        return int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM items WHERE run_id=?", (run_id,)).fetchone()[0] or 0)
+
+
+# ---------------- 跨运行去重 ----------------
+def claim_dedupe_key(task_id: int, dedup_key: str, run_id: int) -> bool:
+    """尝试为本次运行占用一个去重键：返回 True=可写入（新键），False=历史/本次已存在。"""
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO task_dedupe(task_id, dedup_key, run_id, created_at) VALUES(?,?,?,?)",
+            (task_id, dedup_key, run_id, now()),
+        )
+        return cur.rowcount > 0
 
 
 def get_items_page(run_id: int, table: str = "main", offset: int = 0, limit: int = 200) -> list[dict]:

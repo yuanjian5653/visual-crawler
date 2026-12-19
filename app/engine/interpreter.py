@@ -65,7 +65,28 @@ class FlowInterpreter:
             })
 
         try:
-            await handler(self, node)
+            # 节点级自动重试：对执行失败的节点（超时/选择器未找到/点击失败等）按设置重试若干次
+            max_retry = max(0, min(5, int(ctx.settings.get("retry_times") or 0)))
+            retry_delay = max(0, min(30000, int(ctx.settings.get("retry_delay_ms") or 0)))
+            attempt = 0
+            while True:
+                try:
+                    await handler(self, node)
+                    break
+                except (StopRun, StopAfter, asyncio.CancelledError):
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    if attempt >= max_retry:
+                        raise
+                    attempt += 1
+                    line = str(exc).splitlines()[0][:180] if str(exc) else type(exc).__name__
+                    ctx.log(f"节点执行失败，{retry_delay}ms 后重试（第 {attempt}/{max_retry} 次）：{line}", "warn", nid)
+                    ctx.emit({
+                        "t": "node", "phase": "retry", "node_id": nid, "node_type": ntype,
+                        "title": node.get("title") or ntype, "attempt": attempt, "max": max_retry, "error": line,
+                    })
+                    if retry_delay > 0:
+                        await asyncio.sleep(retry_delay / 1000)
         except StopRun:
             _end(False, "已停止")
             raise

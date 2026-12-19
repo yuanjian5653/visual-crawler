@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import time
 import uuid
 from pathlib import Path
@@ -567,6 +568,7 @@ class RunManager:
         self.hubs: dict[int, Broadcaster] = {}
         self.stop_events: dict[int, asyncio.Event] = {}
         self.pending_attach: dict[int, dict] = {}
+        self.pending_resume: set[int] = set()
         self.worker_task: asyncio.Task | None = None
         self.running_run_id: int | None = None
 
@@ -577,9 +579,14 @@ class RunManager:
     def hub(self, run_id: int) -> Broadcaster:
         return self.hubs.setdefault(run_id, Broadcaster())
 
-    async def submit(self, run_id: int, attach: dict | None = None) -> None:
+    async def submit(self, run_id: int, attach: dict | None = None, resume: bool = False) -> None:
         self.ensure_worker()
-        self.stop_events.setdefault(run_id, asyncio.Event())
+        if resume:
+            # 续跑：上一轮的停止信号已置位，需要换成全新的 Event
+            self.pending_resume.add(run_id)
+            self.stop_events[run_id] = asyncio.Event()
+        else:
+            self.stop_events.setdefault(run_id, asyncio.Event())
         self.hubs.setdefault(run_id, Broadcaster())
         if attach:
             self.pending_attach[run_id] = dict(attach)
@@ -617,8 +624,13 @@ class RunManager:
         settings = normalize_settings(run["settings_snapshot"])
         hub = self.hub(run_id)
         stop_ev = self.stop_events.setdefault(run_id, asyncio.Event())
+        resume = run_id in self.pending_resume
+        self.pending_resume.discard(run_id)
         self.running_run_id = run_id
-        db.update_run(run_id, status="running", started_at=db.now())
+        if resume:
+            db.update_run(run_id, status="running", started_at=run.get("started_at") or db.now(), finished_at=None, error="")
+        else:
+            db.update_run(run_id, status="running", started_at=db.now())
         hub.event({"t": "status", "status": "running"})
 
         storage = None
@@ -639,6 +651,32 @@ class RunManager:
             session=None, flow=flow, settings=settings, run_id=run_id, task_id=run["task_id"],
             preview_only=False, emitter=hub.event, stop_event=stop_ev,
         )
+        if resume:
+            # 从断点继续：保留原运行记录与已采数据，续接编号/统计/去重集合/循环进度
+            try:
+                raw_ck = run.get("checkpoint") or "{}"
+                ck = json.loads(raw_ck) if isinstance(raw_ck, str) else (raw_ck or {})
+            except Exception:
+                ck = {}
+            ctx.checkpoint = ck if isinstance(ck, dict) else {}
+            ctx.checkpoint.setdefault("loops", {})
+            ctx.resumed = True
+            ctx.seq = db.max_item_seq(run_id)
+            prev_stats = run.get("stats") or {}
+            ctx.stats["rows"] = int(prev_stats.get("rows") or 0)
+            ctx.stats["subtables"] = dict(prev_stats.get("subtables") or {})
+            ctx.stats["pages"] = int(prev_stats.get("pages") or ctx.checkpoint.get("pages") or 0)
+            dedup_keys = [k for k in ((settings.get("dedup") or {}).get("main") or []) if k]
+            if dedup_keys:
+                for it in db.all_items(run_id):
+                    row_data = it.get("data") or {}
+                    k_tuple = tuple(str(row_data.get(k, "")).strip() for k in dedup_keys)
+                    if any(k_tuple):
+                        ctx.seen.add(k_tuple)
+            resume_msg = "从断点继续运行（已完成的循环迭代会自动跳过）"
+            with contextlib.suppress(Exception):
+                db.add_log(run_id, "info", resume_msg)
+            hub.event({"t": "log", "level": "info", "message": resume_msg, "node_id": ""})
         status, error = "success", ""
         t0 = time.time()
         try:
@@ -684,6 +722,10 @@ class RunManager:
             stats["duration_ms"] = int((time.time() - t0) * 1000)
             with contextlib.suppress(Exception):
                 db.update_run(run_id, status=status, error=error, finished_at=db.now(), stats=stats)
+            if status == "success":
+                # 正常结束：清除断点标记（运行记录不再显示「继续运行」）
+                with contextlib.suppress(Exception):
+                    db.update_run(run_id, checkpoint="")
             hub.event({"t": "done", "status": status, "error": error, "stats": stats})
             if status == "failed" and error:
                 with contextlib.suppress(Exception):

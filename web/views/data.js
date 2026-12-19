@@ -1,5 +1,5 @@
 // 数据页：按运行列出结果 + 导出
-import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219c';
+import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219d';
 
 export const fullscreen = false;
 

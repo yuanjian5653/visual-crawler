@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Callable
 
 from .. import db
@@ -42,6 +43,9 @@ class RunContext:
         self.stats: dict[str, Any] = {"rows": 0, "subtables": {}, "pages": 0}
         self.preview_rows: list[dict] = []
         self.last_error_node: str = ""
+        # 断点续跑：checkpoint = {"loops": {"<循环路径>": 已完成迭代数}, "pages": ...}
+        self.checkpoint: dict = {}
+        self.resumed: bool = False
 
     # ---------- page ----------
     @property
@@ -99,9 +103,59 @@ class RunContext:
                 return v
         return self._global_vars.get(key, default)
 
+    # ---------- 断点续跑 ----------
+    def loop_checkpoint_key(self, node_id: str) -> str:
+        """当前循环节点在本次执行中的唯一路径键：外层循环带上各自的当前迭代号（node@index），
+        避免内层循环把上一次外层迭代的进度误用到新的外层迭代上。"""
+        segs = []
+        for fr in self.loop_stack:
+            if fr.get("kind") in ("list", "page"):
+                segs.append(f"{fr.get('node_id', '')}@{fr.get('index', 0)}")
+        segs.append(str(node_id))
+        return "/".join(segs)
+
+    def ckpt_get(self, key: str) -> int:
+        if self.preview_only or not key:
+            return 0
+        try:
+            return int((self.checkpoint.get("loops") or {}).get(key, 0) or 0)
+        except Exception:
+            return 0
+
+    def ckpt_mark(self, key: str, done: int) -> None:
+        if self.preview_only or self.run_id is None or not key:
+            return
+        loops = self.checkpoint.setdefault("loops", {})
+        if loops.get(key) == done:
+            return
+        loops[key] = int(done)
+        self.checkpoint["pages"] = int(self.stats.get("pages", 0) or 0)
+        self.save_checkpoint()
+
+    def save_checkpoint(self) -> None:
+        if self.preview_only or self.run_id is None:
+            return
+        try:
+            db.update_run(self.run_id, checkpoint=json.dumps(self.checkpoint, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def clear_checkpoint(self) -> None:
+        self.checkpoint = {}
+        if self.preview_only or self.run_id is None:
+            return
+        try:
+            db.update_run(self.run_id, checkpoint="")
+        except Exception:
+            pass
+
     # ---------- rows ----------
     def begin_row(self) -> None:
         self.current_row = {"data": {}, "subs": {}}
+
+    def discard_row(self) -> None:
+        """中断（用户停止）时丢弃尚未完成的当前行：该次循环迭代会在续跑时重做，避免写入半行数据。"""
+        self.current_row = None
 
     def end_row(self) -> None:
         row = self.current_row
@@ -140,6 +194,17 @@ class RunContext:
                     self.log(f"去重跳过：{'/'.join(key)}", "warn")
                     return
                 self.seen.add(key)
+                # 跨运行去重：同一任务历史运行已采集过的键直接跳过（task_dedupe 表持久化）
+                if (self.settings.get("dedup") or {}).get("across_runs") and self.task_id and self.run_id is not None:
+                    dedup_key = "|".join(key)
+                    claimed = True
+                    try:
+                        claimed = db.claim_dedupe_key(int(self.task_id), dedup_key, int(self.run_id))
+                    except Exception:
+                        claimed = True
+                    if not claimed:
+                        self.log(f"跨运行去重跳过（历史已采集）：{'/'.join(key)}", "warn")
+                        return
         self.seq += 1
         seq = self.seq
         if self.preview_only:
