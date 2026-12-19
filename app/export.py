@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -60,13 +61,30 @@ def export_json(run: dict, schema: dict) -> bytes:
     return json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
 
 
+_INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
+
+
+def _safe_sheet_title(name: str, used: set[str]) -> str:
+    """Excel 工作表名：去掉非法字符 \\ / * ? : [ ]、最长 31 字，并保证不重名（否则 openpyxl 抛错导致导出 500）。"""
+    base = _INVALID_SHEET_CHARS.sub("_", str(name or "")).strip().strip("'") or "Sheet"
+    base = base[:31]
+    title, i = base, 2
+    while title.lower() in used:
+        suffix = f"_{i}"
+        title = base[:31 - len(suffix)] + suffix
+        i += 1
+    used.add(title.lower())
+    return title
+
+
 def export_xlsx(run: dict, schema: dict) -> bytes:
     wb = Workbook()
     header_font = Font(bold=True, color="1F2937")
     header_fill = PatternFill("solid", fgColor="EEF2FF")
+    used_titles: set[str] = set()
 
     def write_sheet(ws, title: str, columns: list[dict], rows: list[dict], first: tuple[str, str] | None = None):
-        ws.title = title[:31]
+        ws.title = _safe_sheet_title(title, used_titles)
         col0 = 0
         if first:
             cell = ws.cell(row=1, column=1, value=first[0])

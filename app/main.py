@@ -23,6 +23,11 @@ WEB_DIR = ROOT / "web"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    # 上次进程异常退出/被杀时遗留的「排队中/运行中」运行会永远卡住：启动时统一标记失败（断点保留，可续跑）
+    try:
+        db.reconcile_orphan_runs()
+    except Exception:
+        pass
     use_project_temp(ROOT)
     from .browser.manager import run_manager
 

@@ -449,6 +449,7 @@ class EditorSession:
         new_browser = BrowserSession(headless=not value, storage_state=state)
         await new_browser.start()
         new_browser.frame_cb = self._on_frame
+        new_browser._inpage_cb = self._on_inpage_pick
         if url and url not in ("about:blank",):
             with contextlib.suppress(Exception):
                 await new_browser.goto(url, wait_until="domcontentloaded", timeout=15000)

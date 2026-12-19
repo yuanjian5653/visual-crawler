@@ -369,6 +369,140 @@ def main():
     check("XLSX 主表表头/数据", ws.cell(1, 1).value == "标题" and ws.cell(2, 1).value == "A" and ws.max_row == 3, f"{ws.cell(1,1).value},{ws.max_row}")
     ws2 = wb["商品参数"]
     check("XLSX 子表首列主表行号 + 列", ws2.cell(1, 1).value == "主表行号" and ws2.cell(1, 2).value == "参数名" and ws2.cell(2, 1).value == 1 and ws2.max_row == 3, f"{ws2.cell(1,1).value},{ws2.max_row}")
+    weird_schema = {"main": [{"key": "a", "name": "A"}], "subtables": {
+        "s1": {"title": "主表", "columns": [{"key": "x", "name": "X"}]},
+        "s2": {"title": "a/b:c[d]*?", "columns": [{"key": "x", "name": "X"}]},
+        "s3": {"title": "very_long_" + "x" * 40, "columns": [{"key": "x", "name": "X"}]},
+    }}
+    wb_weird = load_workbook(io.BytesIO(export_xlsx({"id": rid, "task_id": task["id"], "task_name": "t", "status": "success", "finished_at": ""}, weird_schema)))
+    check(
+        "XLSX 子表名非法字符/与主表重名/超长自动规避",
+        len(wb_weird.sheetnames) == 4 and len(set(n.lower() for n in wb_weird.sheetnames)) == 4
+        and all(len(n) <= 31 for n in wb_weird.sheetnames) and "主表" in wb_weird.sheetnames,
+        str(wb_weird.sheetnames),
+    )
+
+    # ---------------- 引擎逻辑修复回归 ----------------
+    section("引擎逻辑：StopAfter 传播 / 翻页每页成行 / 孤立运行清理")
+    import asyncio as _asyncio  # noqa: E402
+    from app.engine import nodes as _nodes_mod  # noqa: E402
+    from app.engine.errors import StopRun as _StopRun  # noqa: E402
+    from app.engine.interpreter import FlowInterpreter  # noqa: E402
+
+    # 1) StopAfter：只有最外层 run 吞掉；嵌套循环 children 的 run 必须上抛，命中即停
+    calls: list[tuple[str, int]] = []
+    orig_handlers = dict(_nodes_mod.HANDLERS)
+
+    async def _fake_loop(interp, node):
+        for i in range(3):
+            interp.ctx.push_loop({"kind": "list", "index": i + 1, "node_id": node["id"]})
+            try:
+                await interp.run(node.get("children") or [])
+            finally:
+                interp.ctx.pop_loop()
+
+    async def _fake_mark(interp, node):
+        calls.append((node["id"], interp.ctx.loop_stack[-1]["index"] if interp.ctx.loop_stack else 1))
+
+    _nodes_mod.HANDLERS["loop_list"] = _fake_loop
+    _nodes_mod.HANDLERS["extract"] = _fake_mark
+    try:
+        sflow = {"version": 1, "flow": [
+            {"id": "n_loop", "type": "loop_list", "title": "循环", "items": {"selector_type": "css", "selector": "li", "nth": 0, "within": "page"}, "children": [
+                {"id": "n_a", "type": "extract", "title": "a", "fields": [{"key": "a", "name": "a"}]},
+                {"id": "n_b", "type": "extract", "title": "b", "fields": [{"key": "b", "name": "b"}]},
+            ]},
+            {"id": "n_after", "type": "extract", "title": "after", "fields": [{"key": "c", "name": "c"}]},
+        ]}
+        iset = {"action_delay_ms": 0, "action_delay_jitter_ms": 0}
+        ictx = RunContext(flow=sflow, settings=iset, preview_only=True)
+        interp = FlowInterpreter(ictx, session=object())
+        _asyncio.run(interp.run_to(sflow["flow"], "n_a"))
+        check("运行到选中（循环内第一个子节点）：只执行一项即停止", calls == [("n_a", 1)], str(calls))
+        calls.clear()
+        _asyncio.run(interp.run_to(sflow["flow"], "n_b"))
+        check("运行到选中（循环内靠后子节点）：同样只执行一项即停止", calls == [("n_a", 1), ("n_b", 1)], str(calls))
+        calls.clear()
+        _asyncio.run(interp.run_to(sflow["flow"], "n_after"))
+        check("运行到循环之后的节点：循环完整跑完 3 项再执行后续节点", calls == [("n_a", 1), ("n_b", 1), ("n_a", 2), ("n_b", 2), ("n_a", 3), ("n_b", 3), ("n_after", 1)], str(calls))
+    finally:
+        _nodes_mod.HANDLERS.clear()
+        _nodes_mod.HANDLERS.update(orig_handlers)
+
+    # 2) 翻页循环：每页独立成行；嵌套列表循环不产生额外页面行；中途停止丢弃未完成页行
+    class _FakePage:
+        def __init__(self):
+            self.url = "https://example.com/list?page=1"
+
+        async def goto(self, url, wait_until=None, timeout=None):
+            self.url = url
+
+        async def evaluate(self, js, *a):
+            return 0
+
+    class _FakeSession:
+        def __init__(self, page):
+            self.page = page
+
+    class _FakeInterp:
+        def __init__(self, ctx, fn):
+            self.ctx = ctx
+            self.fn = fn
+
+        async def run(self, children):
+            await self.fn(self.ctx)
+
+    ptpl = {
+        "id": "n_pg", "type": "loop_page", "title": "翻页", "mode": "url_template",
+        "url_template": "https://example.com/list?page={page}", "max_pages": 3, "wait_after_click_ms": 0,
+        "children": [{"id": "n_x", "type": "extract", "title": "x", "table": "main", "fields": []}],
+    }
+    pset = {"action_delay_ms": 0, "action_delay_jitter_ms": 0}
+
+    async def _add_page(ctx):
+        ctx.add_main_values("main", {"page": str(ctx.page_no), "title": f"第{ctx.page_no}页"})
+
+    pctx = RunContext(session=_FakeSession(_FakePage()), flow={"version": 1, "flow": []}, settings=pset, preview_only=True)
+    _asyncio.run(_nodes_mod.h_loop_page(_FakeInterp(pctx, _add_page), ptpl))
+    check("URL 翻页循环：每页直接提取各成一行（3 页 = 3 行）", [r["data"].get("page") for r in pctx.preview_rows] == ["1", "2", "3"], str(pctx.preview_rows))
+
+    async def _nested_list(ctx):
+        for j in (1, 2):
+            ctx.begin_row()
+            ctx.add_main_values("main", {"page": str(ctx.page_no), "item": f"{ctx.page_no}-{j}"})
+            ctx.end_row()
+
+    pctx2 = RunContext(session=_FakeSession(_FakePage()), flow={"version": 1, "flow": []}, settings=pset, preview_only=True)
+    _asyncio.run(_nodes_mod.h_loop_page(_FakeInterp(pctx2, _nested_list), dict(ptpl, max_pages=2)))
+    check("翻页内嵌套列表循环：只产生列表项行，无额外页面空行", [r["data"].get("item") for r in pctx2.preview_rows] == ["1-1", "1-2", "2-1", "2-2"], str(pctx2.preview_rows))
+
+    async def _stop_mid(ctx):
+        ctx.add_main_values("main", {"page": str(ctx.page_no), "title": "半行"})
+        if ctx.page_no == 2:
+            raise _StopRun()
+
+    pctx3 = RunContext(session=_FakeSession(_FakePage()), flow={"version": 1, "flow": []}, settings=pset, preview_only=True)
+    _stopped = False
+    try:
+        _asyncio.run(_nodes_mod.h_loop_page(_FakeInterp(pctx3, _stop_mid), ptpl))
+    except _StopRun:
+        _stopped = True
+    check("翻页中途停止：丢弃未完成页行并上抛 StopRun", _stopped and [r["data"].get("page") for r in pctx3.preview_rows] == ["1"] and pctx3.current_row is None, (_stopped, pctx3.preview_rows))
+
+    orun = db.create_run(task["id"], bflow, bsettings)
+    db.update_run(orun["id"], status="running", checkpoint=json.dumps({"loops": {"n_page": 1}}))
+    qrun = db.create_run(task["id"], bflow, bsettings)
+    srun = db.create_run(task["id"], bflow, bsettings)
+    db.update_run(srun["id"], status="success")
+    n_fixed = db.reconcile_orphan_runs()
+    d_orun, d_qrun, d_srun = db.get_run(orun["id"]), db.get_run(qrun["id"]), db.get_run(srun["id"])
+    check(
+        "服务重启清理孤立运行：running/queued → failed、保留断点并提示可续跑",
+        n_fixed >= 2 and d_orun["status"] == "failed" and "续跑" in (d_orun["error"] or "")
+        and '"n_page": 1' in (d_orun["checkpoint"] or "") and d_qrun["status"] == "failed",
+        (n_fixed, d_orun["status"], d_orun["error"], d_qrun["status"]),
+    )
+    check("清理孤立运行不影响已完成运行", d_srun["status"] == "success")
 
     # ---------------- 自动识别打分 ----------------
     section("启发式自动识别（翻页打分）")
@@ -444,6 +578,27 @@ def main():
         check("GET 不存在任务 404", r.status_code == 404)
         r = client.get("/")
         check("GET / 返回 index.html", r.status_code == 200 and "网店数据采集器" in r.text)
+        # 只有失败/已停止的运行才能「继续运行」
+        _sr = db.create_run(tid, {"version": 1, "flow": [
+            {"id": "n1", "type": "open", "title": "打开", "url": "https://example.com", "wait_until": "domcontentloaded", "timeout_ms": 5000, "wait_after_ms": 0},
+        ]}, {})
+        db.update_run(_sr["id"], status="success", checkpoint=json.dumps({"loops": {"n_loop": 1}}))
+        r = client.post(f"/api/runs/{_sr['id']}/resume")
+        check("已成功运行不允许继续运行（400）", r.status_code == 400 and "失败或已停止" in r.json()["detail"], r.text[:140])
+        import app.api_runs as _api_runs  # noqa: E402
+        _submitted: list = []
+        _orig_submit = _api_runs.run_manager.submit
+
+        async def _fake_submit(rid, attach=None, resume=False):
+            _submitted.append((rid, resume))
+
+        _api_runs.run_manager.submit = _fake_submit
+        try:
+            r = client.post(f"/api/runs/{orun['id']}/resume")
+            check("失败且带断点的运行允许继续运行（进入队列）", r.status_code == 200 and r.json().get("status") == "queued" and _submitted == [(orun["id"], True)], (r.text[:140], _submitted))
+        finally:
+            _api_runs.run_manager.submit = _orig_submit
+            db.update_run(orun["id"], status="failed")
         r = client.delete(f"/api/tasks/{empty_id}")
         check("DELETE task", r.status_code == 200 and client.get(f"/api/tasks/{empty_id}").status_code == 404)
 
@@ -464,6 +619,10 @@ def main():
     check("desktop/preload.js 暴露 holdView", "holdView" in desk_preload)
     check("有头选点高亮用 rAF 即时跟随滚动", "redrawSoon" in (ROOT / "app" / "browser" / "pick_inpage.js").read_text(encoding="utf-8"))
     check("有头选择器预览用 rAF 即时跟随滚动", "paintNow" in (ROOT / "app" / "browser" / "preview_probe.js").read_text(encoding="utf-8"))
+    check("前端路由切换有竞态保护（异步渲染过期视图会被销毁）", "routeSeq" in (web / "app.js").read_text(encoding="utf-8"))
+    check("有头/无头切换与切换标签均绑定页内选点回调（_inpage_cb）",
+          (ROOT / "app" / "browser" / "manager.py").read_text(encoding="utf-8").count("new_browser._inpage_cb = self._on_inpage_pick") >= 2)
+    check("desktop/main.js 单实例锁失败后不再初始化窗口", "hasSingleInstanceLock" in desk_main and "if (!hasSingleInstanceLock) return;" in desk_main)
 
     # ---------------- 打包分发 ----------------
     section("打包分发")

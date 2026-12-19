@@ -405,6 +405,27 @@ async def _click_next_page(ctx, node: dict, nid: str, timeout: int) -> bool:
         return False
 
 
+async def _run_page_body(ctx, interp, children: list, ck_key: str, done_value: int) -> None:
+    """执行一轮翻页循环的子步骤并管理数据行（与列表循环一致：每页独立成行）：
+    - 正常结束 / 运行到选中（StopAfter）：提交本页行并记录断点；
+    - 用户停止（StopRun）或节点失败：丢弃本页未完成的行且不记断点，续跑时重做该页，避免半行/重复行。"""
+    ctx.begin_row()
+    ok = False
+    try:
+        await interp.run(children)
+        ok = True
+    except StopAfter:
+        ok = True
+        raise
+    finally:
+        if ok:
+            ctx.end_row()
+            if ck_key:
+                ctx.ckpt_mark(ck_key, done_value)
+        else:
+            ctx.discard_row()
+
+
 async def h_loop_page(interp, node):
     ctx = ctx_of(interp)
     mode = node.get("mode", "click_next")
@@ -451,10 +472,9 @@ async def h_loop_page(interp, node):
             ctx.stats["pages"] = max(ctx.stats.get("pages", 0), page_no)
             ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
             try:
-                await interp.run(children)
+                await _run_page_body(ctx, interp, children, ck_key, page_no)
             finally:
                 ctx.pop_loop()
-            ctx.ckpt_mark(ck_key, page_no)
             if page_no >= max_pages:
                 break
             grew = await _scroll_once()
@@ -494,10 +514,9 @@ async def h_loop_page(interp, node):
             await _sleep_ms(wait_ms, ctx)
             ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
             try:
-                await interp.run(children)
+                await _run_page_body(ctx, interp, children, ck_key, page_no - start + 1)
             finally:
                 ctx.pop_loop()
-            ctx.ckpt_mark(ck_key, page_no - start + 1)
         return
 
     # click_next
@@ -541,10 +560,9 @@ async def h_loop_page(interp, node):
         ctx.stats["pages"] = max(ctx.stats.get("pages", 0), page_no)
         ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
         try:
-            await interp.run(children)
+            await _run_page_body(ctx, interp, children, ck_key, page_no)
         finally:
             ctx.pop_loop()
-        ctx.ckpt_mark(ck_key, page_no)
         prev_sig = await _page_sig(ctx.page)
         if page_no >= max_pages:
             break

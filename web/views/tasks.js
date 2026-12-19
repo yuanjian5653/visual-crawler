@@ -1,5 +1,5 @@
 // 任务列表页
-import { api, el, ic, toast, openModal, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219i';
+import { api, el, ic, toast, openModal, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219j';
 
 export const fullscreen = false;
 

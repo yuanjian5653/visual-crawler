@@ -133,9 +133,10 @@ npm run dist                # 仅重新打安装包（复用已有内置后端�
 
 - `npm run build:backend` 构建成功，`wb-backend.exe` 独立启动后健康检查、模板接口、静态资源、打开编辑器会话、导航/读取 DOM、预览探针（匹配数正确）均通过。
 - `electron-builder --win nsis` 构建成功（`BUILD_EXIT=0`），产出 `VisualCrawler-Setup-1.0.0.exe`（179MB）；exe 内嵌 7 档尺寸的自定义图标资源。
-- `dist/win-unpacked/VisualCrawler.exe` 直接启动：自动拉起内置 `wb-backend.exe`（8000，数据库落在用户数据目录）、CDP 9223 就绪；经 CDP 驱动 UI 打开临时任务的编辑器，内嵌视图创建成功且控制台 0 报错；通过 API 正式运行一个 5 行列表提取任务成功并导出 CSV；关闭主窗口后 `wb-backend.exe` 随之退出、端口释放。
+- `dist/win-unpacked/VisualCrawler.exe` 直接启动：自动拉起内置 `wb-backend.exe`（8000，数据库落在用户数据目录）、CDP 9223 就绪；经 CDP 驱动 UI 打开临时任务的编辑器，内嵌视图创建成功且控制台 0 报错；通过 API 正式运行（翻页循环 url_template 3 页、每页提取直接成行）得到 3 行数据并导出 CSV；关闭主窗口后 `wb-backend.exe` 随之退出、端口释放。
 - 安装包静默安装（`/S /D=<目录>`）成功，安装目录文件完整（约 609MB），从安装目录启动 `VisualCrawler.exe` 同样拉起内置后端并通过健康检查。
 - 说明：本机验证在受限会话里进行，打包版默认的 `%APPDATA%` 目录在该会话不可写，因此验证时用 `WB_USER_DATA` 指到工作区内目录；真实桌面双击运行时使用默认 `%APPDATA%\VisualCrawlerDesktop`（代码路径一致）。卸载器静默卸载的删除阶段在该会话也未完全执行，建议在一台普通 Windows 上再点一次安装/卸载确认快捷方式与卸载清理。
+- 重新构建提示：若旧 `build_backend/wb-backend` / `dist/win-unpacked` 目录已存在（尤其被占用或清理旧文件失败时），先把它们移走/删除再执行 `npm run build`，避免覆盖安装目录时失败。
 
 ## 启动故障排查（npm start 立刻退出且无输出）
 

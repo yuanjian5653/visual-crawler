@@ -381,6 +381,19 @@ def max_item_seq(run_id: int) -> int:
         return int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM items WHERE run_id=?", (run_id,)).fetchone()[0] or 0)
 
 
+def reconcile_orphan_runs() -> int:
+    """服务启动时清理上次进程遗留的 queued/running 运行：标记为 failed（保留 checkpoint，可断点续跑）。"""
+    with db() as conn:
+        cur = conn.execute(
+            """UPDATE runs SET status='failed',
+                      error='上次运行因服务退出而中断' || CASE WHEN COALESCE(checkpoint, '') NOT IN ('', '{}') THEN '（可点「继续运行」从断点续跑）' ELSE '' END,
+                      finished_at=COALESCE(finished_at, ?)
+                WHERE status IN ('queued', 'running')""",
+            (now(),),
+        )
+        return int(cur.rowcount or 0)
+
+
 # ---------------- 跨运行去重 ----------------
 def claim_dedupe_key(task_id: int, dedup_key: str, run_id: int) -> bool:
     """尝试为本次运行占用一个去重键：返回 True=可写入（新键），False=历史/本次已存在。"""

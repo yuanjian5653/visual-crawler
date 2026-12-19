@@ -1,6 +1,6 @@
 // 运行结果页：以数据为中心（数据结构模型 + 明细表），附日志与失败截图；不再展示浏览器画面
-import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219i';
-import { DataModelView } from '../components/data_model.js?v=20261219i';
+import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219j';
+import { DataModelView } from '../components/data_model.js?v=20261219j';
 
 export const fullscreen = false;
 

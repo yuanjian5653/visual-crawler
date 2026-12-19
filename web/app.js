@@ -1,9 +1,9 @@
 // 应用入口：hash 路由 + 视图切换 + 引擎状态
-import * as tasksView from './views/tasks.js?v=20261219i';
-import * as templatesView from './views/templates.js?v=20261219i';
-import * as dataView from './views/data.js?v=20261219i';
-import * as editorView from './views/editor.js?v=20261219i';
-import * as runView from './views/run.js?v=20261219i';
+import * as tasksView from './views/tasks.js?v=20261219j';
+import * as templatesView from './views/templates.js?v=20261219j';
+import * as dataView from './views/data.js?v=20261219j';
+import * as editorView from './views/editor.js?v=20261219j';
+import * as runView from './views/run.js?v=20261219j';
 
 const routes = [
   { re: /^#?\/?$|^#\/tasks$/, view: tasksView, nav: 'tasks', params: () => ({}) },
@@ -14,6 +14,7 @@ const routes = [
 ];
 
 let current = null;
+let routeSeq = 0;
 
 function setActiveNav(name) {
   document.querySelectorAll('#topnav a').forEach(a => {
@@ -40,6 +41,7 @@ async function refreshEngine() {
 }
 
 async function route() {
+  const seq = ++routeSeq;
   const hash = location.hash || '#/tasks';
   let matched = null;
   for (const r of routes) {
@@ -50,14 +52,21 @@ async function route() {
   if (current && current.destroy) {
     try { current.destroy(); } catch (e) { console.warn('view destroy', e); }
   }
+  current = null;
   const app = document.getElementById('app');
   app.innerHTML = '';
   app.className = matched.r.view.fullscreen ? 'fullscreen' : '';
-  current = null;
   setActiveNav(matched.r.nav);
   try {
-    current = await matched.r.view.render(app, matched.r.params(matched.m)) || null;
+    const view = await matched.r.view.render(app, matched.r.params(matched.m)) || null;
+    // 渲染期间 hash 又变了（快速点击跳转）：丢弃这次已过期的视图，避免覆盖新页面 / 遗留未关闭的会话
+    if (seq !== routeSeq) {
+      try { if (view && view.destroy) view.destroy(); } catch (e) { /* ignore */ }
+      return;
+    }
+    current = view;
   } catch (e) {
+    if (seq !== routeSeq) return;
     console.error(e);
     app.appendChild(Object.assign(document.createElement('div'), { className: 'page', textContent: '页面加载失败：' + e.message }));
   }

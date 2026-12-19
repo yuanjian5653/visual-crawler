@@ -120,7 +120,7 @@ data/
   app.db             运行时生成（SQLite）
   pagination_dict.json  翻页识别词典（从八爪鱼词典提炼的通用文本/class）
   shots/             运行失败截图
-tests/offline_check.py  离线自检（172 项）
+tests/offline_check.py  离线自检（186 项）
 docs/                设计方案.md、操作指南.md、Electron桌面原型.md、octoparse-analysis/（REA 逆向分析）
 legacy/v1/           旧版归档
 tools/
@@ -139,6 +139,8 @@ tools/
 - **无头默认**：编辑器会话与运行任务默认无头（`settings.headless = true`），不会自动弹出真实浏览器窗口；浏览/选点/登录都在页面内投屏完成。确实需要真实窗口时，在编辑器工具栏打开「有头」开关（会重建为有头浏览器并记入任务设置）。
 - **数据结构模型**：运行页「数据」tab 由 `web/components/data_model.js` 渲染 —— 主表/子表卡片只显示列标签（含主键 `seq`、外键 `parent_seq`），主表与子表用 SVG 曲线连成 1:N；点击表卡片切换下方详细数据，点击列标签定位并高亮对应列。
 - **Windows 注意**：`%TEMP%` 不可写会让 Playwright 报 EPERM，`run.py` 启动时把 TMP/TEMP 指到项目 `.tmp/`；`data/app.db` 为全新 schema（旧库已移到 `legacy/v1/data/`）。
+- **循环与续跑语义**：列表循环 / 翻页循环每完成一轮迭代即落行并记断点；翻页循环里直接放「提取数据」时每页独立成行（嵌套列表循环时只按列表项成行）；停止或失败的那一轮若未完成会丢弃半行、不记断点，续跑重做该轮。服务重启时会把上次遗留的「排队中/运行中」运行标记为失败并保留断点，可点「继续运行」。
+- **导出表名**：Excel 子表名自动去掉 `\ / * ? : [ ]`、截断到 31 字并避免与「主表」或彼此重名。
 
 ## 打包分发（Windows 安装包）
 

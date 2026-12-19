@@ -1,8 +1,8 @@
 // 流程编辑器：嵌套块画布 + 属性面板 + 实时投屏选点 + 启发式自动识别 + 调试
-import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219i';
-import { Screencast } from '../components/screencast.js?v=20261219i';
-import { DesktopPreview } from '../components/desktop_preview.js?v=20261219i';
-import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219i';
+import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219j';
+import { Screencast } from '../components/screencast.js?v=20261219j';
+import { DesktopPreview } from '../components/desktop_preview.js?v=20261219j';
+import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219j';
 
 export const fullscreen = true;
 

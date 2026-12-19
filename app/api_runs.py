@@ -105,6 +105,8 @@ async def api_resume_run(run_id: int):
         raise HTTPException(404, "运行记录不存在")
     if run["status"] in ("queued", "running"):
         raise HTTPException(400, "任务正在运行中，无需继续")
+    if run["status"] not in ("failed", "stopped"):
+        raise HTTPException(400, "只有失败或已停止的运行才能继续运行")
     ck_raw = run.get("checkpoint") or ""
     ck: dict = {}
     if isinstance(ck_raw, str) and ck_raw.strip():

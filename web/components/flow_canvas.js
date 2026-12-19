@@ -1,6 +1,6 @@
 // 嵌套块式流程画布渲染 + 原生拖拽排序
-import { el } from '../lib/ui.js?v=20261219i';
-import { icon } from '../lib/icons.js?v=20261219i';
+import { el } from '../lib/ui.js?v=20261219j';
+import { icon } from '../lib/icons.js?v=20261219j';
 
 export const NODE_META = {
   open: { label: '打开网页', icon: 'globe', tint: 'nav' },

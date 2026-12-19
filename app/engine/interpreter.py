@@ -14,8 +14,10 @@ class FlowInterpreter:
         self.ctx = ctx
         self.session = session or ctx.session
         self.stop_after = stop_after
+        self._run_depth = 0
 
     async def run(self, nodes: list | None) -> None:
+        self._run_depth += 1
         try:
             for node in nodes or []:
                 if not isinstance(node, dict):
@@ -24,7 +26,12 @@ class FlowInterpreter:
                     raise StopRun()
                 await self.execute(node)
         except StopAfter:
-            pass
+            # 只有最外层 run 吞掉 StopAfter；嵌套循环里的 run（children）必须继续上抛，
+            # 否则「运行到选中节点」在循环内部命中后会误把循环继续跑完并执行后续节点
+            if self._run_depth > 1:
+                raise
+        finally:
+            self._run_depth -= 1
 
     async def run_to(self, nodes: list | None, node_id: str) -> None:
         """从流程开头执行，执行完指定节点（含其子树）后停止。"""

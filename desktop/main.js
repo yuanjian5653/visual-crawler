@@ -48,7 +48,8 @@ app.setPath('userData', USER_DATA_DIR);
 app.commandLine.appendSwitch('remote-debugging-port', String(CDP_PORT));
 app.commandLine.appendSwitch('remote-allow-origins', '*');
 
-if (!app.requestSingleInstanceLock()) {
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
   app.quit();
 }
 
@@ -619,6 +620,7 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return; // 已有实例在运行：已请求退出，不再启动后端/窗口
   registerIpc();
   try {
     await ensureBackend();
