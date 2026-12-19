@@ -455,8 +455,15 @@ def main():
         p = web / rel
         check(f"web/{rel} 存在且非空", p.exists() and p.stat().st_size > 200)
     check("index.html 引用 app.js 与 style.css", "/static/app.js" in (web / "index.html").read_text(encoding="utf-8") and "/static/style.css" in (web / "index.html").read_text(encoding="utf-8"))
-    for keyword, f in [("class Screencast", "components/screencast.js"), ("onDrop", "components/flow_canvas.js"), ("autodetect", "views/editor.js"), ("api/runs", "views/run.js"), ("commitHistory", "views/editor.js"), ("resolveTargetFrames", "views/editor.js"), ("frame-in", "views/editor.js")]:
+    for keyword, f in [("class Screencast", "components/screencast.js"), ("onDrop", "components/flow_canvas.js"), ("autodetect", "views/editor.js"), ("api/runs", "views/run.js"), ("commitHistory", "views/editor.js"), ("resolveTargetFrames", "views/editor.js"), ("frame-in", "views/editor.js"),
+                       ("togglePreviewFocus", "views/editor.js"), ("preview-focus", "style.css"), ("startWatchResize", "views/run.js"), ("setWatchFull", "views/run.js"), ("watch-full", "style.css"), ("holdView", "lib/ui.js"), ("_fitStage", "components/screencast.js")]:
         check(f"{f} 含关键实现 {keyword}", keyword in (web / f).read_text(encoding="utf-8"))
+    desk_main = (ROOT / "desktop" / "main.js").read_text(encoding="utf-8")
+    desk_preload = (ROOT / "desktop" / "preload.js").read_text(encoding="utf-8")
+    check("desktop/main.js 支持页面自适应缩放与弹窗收起视图", "fitZoomFor" in desk_main and "wb:hold-view" in desk_main)
+    check("desktop/preload.js 暴露 holdView", "holdView" in desk_preload)
+    check("有头选点高亮用 rAF 即时跟随滚动", "redrawSoon" in (ROOT / "app" / "browser" / "pick_inpage.js").read_text(encoding="utf-8"))
+    check("有头选择器预览用 rAF 即时跟随滚动", "paintNow" in (ROOT / "app" / "browser" / "preview_probe.js").read_text(encoding="utf-8"))
 
     # ---------------- 收尾 ----------------
     print("\n" + "=" * 52)

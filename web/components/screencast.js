@@ -1,8 +1,9 @@
 // 实时投屏：WebSocket 帧 → canvas；输入转发；选点探测/高亮
-import { el } from '../lib/ui.js?v=20261219f';
+import { el } from '../lib/ui.js?v=20261219i';
 
 export class Screencast {
   constructor(host, opts = {}) {
+    this.host = host;
     this.host = host;
     this.wsUrl = opts.wsUrl;
     this.w = opts.w || 1280;
@@ -27,9 +28,40 @@ export class Screencast {
     this._lastPointer = { x: 0, y: 0 };
     this._wheelTimer = null;
     this._lastWheelAt = 0;
+    this._fitRaf = 0;
     this.ready = new Promise((res) => { this._resolveReady = res; });
     this._build();
+    this._fitStage();
+    this._ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      this._ro = new ResizeObserver(() => this._fitStage());
+      this._ro.observe(this.host);
+    }
+    this._onWinResize = () => this._fitStage();
+    window.addEventListener('resize', this._onWinResize);
+    requestAnimationFrame(() => this._fitStage());
     this._connect();
+  }
+
+  /** 投屏画面自适应容器：按 1280×800 比例等比缩放到能完整显示整个浏览画面 */
+  _fitStage() {
+    if (this.destroyed || !this.stage || !this.host) return;
+    if (this._fitRaf) return;
+    this._fitRaf = requestAnimationFrame(() => {
+      this._fitRaf = 0;
+      if (this.destroyed || !this.stage || !this.host) return;
+      const cs = getComputedStyle(this.host);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      const aw = Math.max(80, this.host.clientWidth - padX);
+      const ah = Math.max(60, this.host.clientHeight - padY);
+      const ratio = this.w / this.h;
+      let w = aw;
+      let h = w / ratio;
+      if (h > ah) { h = ah; w = h * ratio; }
+      this.stage.style.width = Math.round(w) + 'px';
+      this.stage.style.height = Math.round(h) + 'px';
+    });
   }
 
   _build() {
@@ -95,7 +127,7 @@ export class Screencast {
       this._lastWheelAt = performance.now();
       this.sendInput({ kind: 'wheel', x, y, dx: e.deltaX, dy: e.deltaY });
       // 选点模式：滚动过程中持续重新探测指针位置下的元素，让高亮框跟随页面移动
-      if (this.mode === 'pick') this._schedulePickReprobe(80);
+      if (this.mode === 'pick') this._schedulePickReprobe(0);
       // 预览模式：通知编辑层重新请求选择器预览坐标，让黄色/绿色框跟随元素移动
       this.onScroll({ x, y, mode: this.mode });
     }, { passive: false });
@@ -124,9 +156,9 @@ export class Screencast {
       if (info) this.setHighlight(info.rect, this._labelOf(info));
       else this.clearHighlight();
       this.onHover(info);
-      // 仍处于连续滚动（平滑滚动/连续滚轮）时继续探测，保持高亮框跟随
-      if (performance.now() - (this._lastWheelAt || 0) < 180) this._schedulePickReprobe(80);
-    }, delay || 80);
+      // 仍处于连续滚动（平滑滚动/连续滚轮）时尽快探测下一帧位置，保持高亮框跟随
+      if (performance.now() - (this._lastWheelAt || 0) < 180) this._schedulePickReprobe(24);
+    }, delay || 0);
   }
 
   _coords(e) {
@@ -354,6 +386,9 @@ export class Screencast {
     this.destroyed = true;
     clearTimeout(this._wheelTimer);
     this._wheelTimer = null;
+    if (this._fitRaf) { cancelAnimationFrame(this._fitRaf); this._fitRaf = 0; }
+    if (this._ro) { try { this._ro.disconnect(); } catch (e) { /* ignore */ } this._ro = null; }
+    if (this._onWinResize) window.removeEventListener('resize', this._onWinResize);
     for (const [, p] of this.pending) clearTimeout(p.timer);
     this.pending.clear();
     try { if (this.ws) { this.ws.onclose = null; this.ws.close(); } } catch (e) { /* ignore */ }

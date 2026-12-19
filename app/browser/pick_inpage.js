@@ -35,6 +35,7 @@
   let lastEl = null;
   let lastPt = null;
   let scrollTimer = null;
+  let rafId = 0;
   let alive = true;
   let kbFocus = null; // 键盘导航（↑↓←→）找到的元素：鼠标再次移动前滚动时以它为准保持高亮
 
@@ -97,18 +98,29 @@
     if (el && el !== prevEl && lastPt) send({ type: 'hover', x: Math.round(lastPt.x), y: Math.round(lastPt.y) });
   }
 
-  function onScroll() {
-    if (!alive || !lastPt || scrollTimer) return;
-    scrollTimer = setTimeout(() => {
-      scrollTimer = null;
+  // 滚动时在下一帧绘制前重画高亮框，避免 setTimeout 延迟导致高亮/提示框落后于页面
+  function redrawSoon() {
+    if (!alive || rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
       if (alive) redrawAt();
-    }, 30);
+    });
+  }
+
+  function onScroll() {
+    if (!alive || (!lastPt && !kbFocus)) return;
+    redrawSoon();
   }
 
   function onWheel() {
     if (!alive) return;
-    onScroll();
-    setTimeout(onScroll, 130);
+    redrawSoon();
+    // 滚动停止后再校准一次：指针下元素可能已变化，需同步悬停信息（提示/右侧面板）
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      if (alive) redrawAt();
+    }, 120);
   }
 
   function send(obj) {
@@ -158,6 +170,7 @@
   function stop() {
     alive = false;
     if (scrollTimer) { clearTimeout(scrollTimer); scrollTimer = null; }
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     document.removeEventListener('mousemove', onMove, true);
     document.removeEventListener('mousedown', onDown, true);
     document.removeEventListener('click', onClick, true);

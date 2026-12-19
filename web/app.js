@@ -1,9 +1,9 @@
 // 应用入口：hash 路由 + 视图切换 + 引擎状态
-import * as tasksView from './views/tasks.js?v=20261219f';
-import * as templatesView from './views/templates.js?v=20261219f';
-import * as dataView from './views/data.js?v=20261219f';
-import * as editorView from './views/editor.js?v=20261219f';
-import * as runView from './views/run.js?v=20261219f';
+import * as tasksView from './views/tasks.js?v=20261219i';
+import * as templatesView from './views/templates.js?v=20261219i';
+import * as dataView from './views/data.js?v=20261219i';
+import * as editorView from './views/editor.js?v=20261219i';
+import * as runView from './views/run.js?v=20261219i';
 
 const routes = [
   { re: /^#?\/?$|^#\/tasks$/, view: tasksView, nav: 'tasks', params: () => ({}) },

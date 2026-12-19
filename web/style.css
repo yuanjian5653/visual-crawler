@@ -365,6 +365,11 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
 .ed-toolgroup .btn:hover { position: relative; z-index: 1; }
 
 .ed-body { flex: 1; display: grid; grid-template-columns: 292px minmax(0, 1fr) 336px; min-height: 0; }
+/* 放大浏览界面：隐藏左右侧栏与调试抽屉，让预览/浏览器占满窗口 */
+.editor.preview-focus .ed-body { grid-template-columns: minmax(0, 1fr); }
+.editor.preview-focus .ed-col.left,
+.editor.preview-focus .ed-col.right,
+.editor.preview-focus .ed-debug { display: none; }
 .ed-col { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ed-col.left { border-right: 1px solid var(--line); background: var(--surface); }
 .ed-col.right { border-left: 1px solid var(--line); background: var(--surface); }
@@ -481,6 +486,8 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
   transition: background .15s, color .15s;
 }
 .sc-go:hover { background: #2C3E35; color: #fff; }
+.sc-focus-btn { margin-left: 2px; }
+.sc-focus-btn.active { background: #2A3B32; border-color: #4C6B5C; color: #F0F4EF; }
 .sc-seg { display: inline-flex; background: #0A100E; border: 1px solid var(--mon-line); border-radius: 9px; padding: 2px; gap: 2px; margin-left: 2px; }
 .sc-seg-btn {
   display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
@@ -498,7 +505,7 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
   background: #090F0C; overflow: hidden; padding: 12px;
 }
 .sc-stage {
-  position: relative; width: 100%; aspect-ratio: 1280 / 800; max-height: 100%;
+  position: relative; width: 100%; aspect-ratio: 1280 / 800; max-width: 100%; max-height: 100%; flex: none;
   border-radius: 8px; overflow: hidden; border: 1px solid #223029; background: #0C1310;
   box-shadow: 0 16px 36px -14px rgba(0, 0, 0, .65);
 }
@@ -723,13 +730,33 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
 
 /* 桌面模式：运行结果页右侧「观看运行画面」 */
 .run-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
-.run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr) minmax(360px, 420px); }
+.run-page.with-watch { max-width: 1720px; }
+.run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr) var(--watch-w, minmax(480px, 48%)); }
 .run-main { min-width: 0; }
 .run-watch {
   position: sticky; top: 14px; min-width: 0;
-  background: var(--mon); border: 1px solid #22322A; border-radius: var(--radius); overflow: hidden;
+  background: var(--mon); border: 1px solid #22322A; border-radius: var(--radius); overflow: visible;
   box-shadow: 0 1px 2px rgba(12, 19, 16, .2), 0 18px 36px -24px rgba(12, 19, 16, .6);
 }
+.rw-resizer {
+  position: absolute; left: -10px; top: 0; bottom: 0; width: 10px; z-index: 4; cursor: col-resize;
+  touch-action: none;
+}
+.rw-resizer::after {
+  content: ''; position: absolute; left: 4px; top: 50%; width: 2px; height: 34px; margin-top: -17px;
+  border-radius: 2px; background: #3C5046; opacity: .55; transition: opacity .15s, background .15s;
+}
+.rw-resizer:hover::after, .rw-resizer.dragging::after { opacity: 1; background: #FF9C82; }
+.rw-resizer.hidden { display: none; }
+body.rw-dragging { user-select: none; cursor: col-resize; }
+body.rw-dragging * { cursor: col-resize !important; }
+/* 放大观看：铺满窗口，隐藏左侧数据面板 */
+.run-page.watch-full { max-width: none; padding: 12px 16px 16px; }
+.run-page.watch-full .run-layout { grid-template-columns: minmax(0, 1fr); }
+.run-page.watch-full .run-main { display: none; }
+.run-page.watch-full .run-watch { position: static; }
+.run-page.watch-full .run-watch-stage { height: calc(100vh - 224px); min-height: 320px; }
+.run-page.watch-full .rw-resizer { display: none; }
 .run-watch.hidden { display: none; }
 .rw-head {
   display: flex; align-items: center; gap: 8px; padding: 9px 10px 8px 12px;
@@ -755,6 +782,13 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
   transition: background .12s, color .12s, border-color .12s;
 }
 .rw-close:hover { background: #1A2620; border-color: var(--mon-line); color: #F2F6F3; }
+.rw-expand {
+  flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 7px; background: transparent; color: #8FA397; font-size: 13px; padding: 0;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.rw-expand:hover { background: #1A2620; border-color: var(--mon-line); color: #F2F6F3; }
+.rw-expand.active { background: #2A3B32; border-color: #4C6B5C; color: #F0F4EF; }
 .rw-close.hidden { display: none; }
 .rw-url {
   display: block; padding: 5px 12px; font-family: var(--mono); font-size: 10.5px; color: #7E9588;
@@ -763,7 +797,7 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
 }
 .rw-url:empty { display: none; }
 .run-watch-stage {
-  position: relative; height: min(64vh, 620px); min-height: 360px; margin: 8px; border-radius: 9px;
+  position: relative; height: min(68vh, 700px); min-height: 360px; margin: 6px; border-radius: 9px;
   background-color: #0F1713; overflow: hidden;
   background-image: linear-gradient(rgba(255, 255, 255, .025) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, .025) 1px, transparent 1px);
   background-size: 22px 22px;
@@ -776,12 +810,13 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
 .watch-toggle .ic { font-size: 13px; }
 .watch-toggle[disabled] { opacity: .45; cursor: not-allowed; }
 @media (max-width: 1120px) {
-  .run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr) 340px; }
+  .run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr) minmax(360px, 44%); }
 }
 @media (max-width: 960px) {
   .run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr); }
   .run-watch { position: static; order: -1; }
   .run-watch-stage { height: 360px; min-height: 260px; }
+  .rw-resizer { display: none; }
 }
 
 /* 运行中：最新动态条 */
@@ -1138,7 +1173,7 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
 }
 .sc-desktop-canvas { position: absolute; inset: 0; pointer-events: none; }
 .sc-desktop-cover {
-  position: absolute; inset: 12px; z-index: 1; display: flex; align-items: center; justify-content: center;
+  position: absolute; inset: 3px; z-index: 1; display: flex; align-items: center; justify-content: center;
   gap: 10px; border-radius: 8px; background: #0C1310; color: #B9C9BF; font-size: 13px;
   border: 1px solid #223029; transition: opacity .2s ease; pointer-events: none; text-align: center; padding: 16px;
 }

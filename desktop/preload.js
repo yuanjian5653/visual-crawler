@@ -21,6 +21,8 @@ const desktop = {
   setBounds: (rect) => ipcRenderer.send('wb:set-bounds', rect),
   showView: () => ipcRenderer.send('wb:show-view'),
   hideView: () => ipcRenderer.send('wb:hide-view'),
+  // 弹窗/遮罩打开期间临时盖住原生视图（原生视图总是悬浮在 DOM 之上，不处理会遮挡弹窗）
+  holdView: (on) => ipcRenderer.send('wb:hold-view', !!on),
   goto: (url) => ipcRenderer.invoke('wb:goto', url),
   back: () => ipcRenderer.invoke('wb:back'),
   reload: () => ipcRenderer.invoke('wb:reload'),

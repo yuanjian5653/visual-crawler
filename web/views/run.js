@@ -1,6 +1,6 @@
 // 运行结果页：以数据为中心（数据结构模型 + 明细表），附日志与失败截图；不再展示浏览器画面
-import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219f';
-import { DataModelView } from '../components/data_model.js?v=20261219f';
+import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219i';
+import { DataModelView } from '../components/data_model.js?v=20261219i';
 
 export const fullscreen = false;
 
@@ -40,6 +40,10 @@ export async function render(app, { runId }) {
   let watchRaf = 0;
   let watchRo = null;
   let watchUnsubTabs = null;
+  let watchFull = false;
+  let watchWidthPx = 0;        // 用户拖动调整后的观看画面宽度（px；0 = 默认比例）
+  let watchResizerEl = null;
+  let watchExpandBtn = null;
   let watchPane = null, watchStage = null, watchTitleEl = null, watchUrlEl = null, watchStateEl = null, watchHintEl = null, watchCloseBtn = null;
 
   const page = el('div', { class: 'run-page' });
@@ -89,12 +93,15 @@ export async function render(app, { runId }) {
     watchUrlEl = el('span', { class: 'rw-url' }, '');
     watchStateEl = el('span', { class: 'rw-state' }, '');
     watchCloseBtn = el('button', { type: 'button', class: 'rw-close', title: '收起运行画面', 'aria-label': '收起运行画面', onclick: () => setWatch(false, true) }, ic('x'));
+    watchExpandBtn = el('button', { type: 'button', class: 'rw-expand', title: '放大观看画面（铺满窗口）', 'aria-label': '放大观看画面', onclick: () => setWatchFull(!watchFull) }, ic('maximize'));
     watchHintEl = el('div', { class: 'rw-hint' }, '');
     watchStage = el('div', { class: 'run-watch-stage' }, watchHintEl);
+    watchResizerEl = el('div', { class: 'rw-resizer', title: '拖动调整观看画面宽度', 'aria-label': '调整观看画面宽度', onpointerdown: startWatchResize });
     watchPane = el('aside', { class: 'run-watch hidden', 'aria-label': '运行画面' },
-      el('div', { class: 'rw-head' }, el('span', { class: 'rw-dot' }), watchTitleEl, watchStateEl, watchCloseBtn),
+      el('div', { class: 'rw-head' }, el('span', { class: 'rw-dot' }), watchTitleEl, watchStateEl, watchExpandBtn, watchCloseBtn),
       watchUrlEl,
       watchStage,
+      watchResizerEl,
     );
     layout.appendChild(watchPane);
   }
@@ -355,10 +362,18 @@ export async function render(app, { runId }) {
   function shotsSigOf(shots) { return (shots || []).map(s => s.id).join(','); }
 
   // ---------------- 桌面模式：观看运行画面 ----------------
+  function onWatchKey(e) {
+    if (e.key === 'Escape' && watchFull) { e.preventDefault(); setWatchFull(false); }
+  }
   function initWatch() {
     try { watchUnsubTabs = desk.onTabs(onTabsSnap); } catch (e) { watchUnsubTabs = null; }
+    try {
+      const saved = Number(localStorage.getItem('wb_run_watch_w') || 0);
+      if (saved >= 360) { watchWidthPx = saved; page.style.setProperty('--watch-w', watchWidthPx + 'px'); }
+    } catch (e) { /* ignore */ }
     window.addEventListener('scroll', onWatchViewportChange, true);
     window.addEventListener('resize', onWatchViewportChange);
+    document.addEventListener('keydown', onWatchKey);
     if (typeof ResizeObserver !== 'undefined' && watchStage) {
       watchRo = new ResizeObserver(() => scheduleWatchBounds());
       watchRo.observe(watchStage);
@@ -371,6 +386,8 @@ export async function render(app, { runId }) {
     if (watchRaf) { cancelAnimationFrame(watchRaf); watchRaf = 0; }
     window.removeEventListener('scroll', onWatchViewportChange, true);
     window.removeEventListener('resize', onWatchViewportChange);
+    document.removeEventListener('keydown', onWatchKey);
+    document.body.classList.remove('rw-dragging');
     if (watchRo) { try { watchRo.disconnect(); } catch (e) { /* ignore */ } watchRo = null; }
     if (watchUnsubTabs) { try { watchUnsubTabs(); } catch (e) { /* ignore */ } watchUnsubTabs = null; }
     watchToken++;
@@ -380,7 +397,62 @@ export async function render(app, { runId }) {
     }
   }
 
-  function onWatchViewportChange() { scheduleWatchBounds(); }
+  function onWatchViewportChange() {
+    // 窗口变窄时把自定义宽度限制在可用范围内，避免挤压左侧数据面板
+    if (watchWidthPx && watchPane) {
+      const max = Math.max(340, Math.min(window.innerWidth * 0.66, window.innerWidth - 420));
+      page.style.setProperty('--watch-w', Math.round(Math.min(watchWidthPx, max)) + 'px');
+    }
+    scheduleWatchBounds();
+  }
+
+  // 拖动分隔条调整观看画面宽度（最小 360px，最大不超过窗口 70%），宽度记忆到本地
+  function startWatchResize(e) {
+    if (!watchOn || watchFull) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = watchPane ? watchPane.getBoundingClientRect().width : 480;
+    document.body.classList.add('rw-dragging');
+    if (watchResizerEl) watchResizerEl.classList.add('dragging');
+    const onMove = (ev) => {
+      const w = startW + (startX - ev.clientX);
+      const max = Math.max(360, Math.min(window.innerWidth * 0.7, window.innerWidth - 380));
+      watchWidthPx = Math.round(Math.min(Math.max(340, w), max));
+      page.style.setProperty('--watch-w', watchWidthPx + 'px');
+      scheduleWatchBounds();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      document.body.classList.remove('rw-dragging');
+      if (watchResizerEl) watchResizerEl.classList.remove('dragging');
+      try { localStorage.setItem('wb_run_watch_w', String(watchWidthPx)); } catch (err) { /* ignore */ }
+      scheduleWatchBounds();
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+  }
+
+  function syncWatchButtons() {
+    if (!watchExpandBtn) return;
+    watchExpandBtn.classList.toggle('active', !!(watchOn && watchFull));
+    watchExpandBtn.innerHTML = '';
+    watchExpandBtn.appendChild(ic((watchOn && watchFull) ? 'minimize' : 'maximize'));
+    watchExpandBtn.title = (watchOn && watchFull) ? '还原观看画面（显示数据面板）' : '放大观看画面（铺满窗口）';
+    watchExpandBtn.setAttribute('aria-pressed', (watchOn && watchFull) ? 'true' : 'false');
+  }
+
+  function setWatchFull(on) {
+    const next = !!on && watchOn && !!desk;
+    watchFull = next;
+    page.classList.toggle('watch-full', next);
+    syncWatchButtons();
+    requestAnimationFrame(() => scheduleWatchBounds());
+    setTimeout(() => scheduleWatchBounds(), 260);
+  }
 
   function onTabsSnap(snap) {
     if (destroyed || !snap) return;
@@ -449,8 +521,11 @@ export async function render(app, { runId }) {
 
   function updateWatchChrome() {
     if (!desk || !watchPane) return;
+    if (!watchOn && watchFull) { watchFull = false; page.classList.remove('watch-full'); }
     page.classList.toggle('with-watch', watchOn);
+    page.classList.toggle('watch-full', watchOn && watchFull);
     watchPane.classList.toggle('hidden', !watchOn);
+    syncWatchButtons();
     const gone = watchTabGone;
     const title = gone ? '标签页已关闭' : (watchTabTitle || '内嵌浏览器 · 运行画面');
     if (watchTitleEl) { watchTitleEl.textContent = title; watchTitleEl.title = title; }
@@ -482,7 +557,7 @@ export async function render(app, { runId }) {
     const r = watchStage.getBoundingClientRect();
     if (r.width < 60 || r.height < 60) return null;
     if (r.bottom <= 8 || r.top >= window.innerHeight - 8 || r.right <= 8 || r.left >= window.innerWidth - 8) return { off: true };
-    const pad = 8;
+    const pad = 3;
     return {
       x: Math.round(r.left + pad), y: Math.round(r.top + pad),
       width: Math.round(r.width - pad * 2), height: Math.round(r.height - pad * 2),
@@ -548,6 +623,7 @@ export async function render(app, { runId }) {
     if (manual) watchPref = !!on;
     if (watchOn === on) { updateWatchChrome(); renderHead(true); return; }
     watchOn = on;
+    if (!on) { watchFull = false; page.classList.remove('watch-full'); }
     watchToken++;
     if (!on) watchHideView();
     updateWatchChrome();

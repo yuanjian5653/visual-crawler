@@ -163,21 +163,31 @@
     };
     paint(first);
 
-    let timer = null;
+    let rafId = 0;
+    let tailTimer = null;
     let alive = true;
-    const refresh = () => {
-      if (!alive || timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        if (!alive) return;
-        try { paint(compute(nth, type, rootSel, sel, false)); } catch (e) { /* ignore */ }
-      }, 30);
+    const paintNow = () => {
+      if (!alive) return;
+      try { paint(compute(nth, type, rootSel, sel, false)); } catch (e) { /* ignore */ }
     };
-    // 滚轮滚动后补两次重绘：第一帧立即跟随，滚动稳定后再校准一次
-    const onWheel = () => { refresh(); setTimeout(refresh, 140); };
+    // 滚动时在下一帧绘制前重算坐标并重画，保证高亮框紧跟页面（不再用 setTimeout 节流造成延迟）
+    const refresh = () => {
+      if (!alive || rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        paintNow();
+      });
+    };
+    // 滚轮停止后再补一次校准（惯性滚动 / 懒加载导致布局微调）
+    const onWheel = () => {
+      refresh();
+      if (tailTimer) clearTimeout(tailTimer);
+      tailTimer = setTimeout(() => { tailTimer = null; refresh(); }, 120);
+    };
     const cleanup = () => {
       alive = false;
-      if (timer) { clearTimeout(timer); timer = null; }
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (tailTimer) { clearTimeout(tailTimer); tailTimer = null; }
       const l = document.getElementById('__wb_pv_layer');
       if (l) l.remove();
       window.removeEventListener('scroll', refresh, true);

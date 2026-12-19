@@ -1,5 +1,5 @@
 // 通用 UI 工具：api / DOM 构造 / 图标 / toast / modal / 格式化
-import { icon } from './icons.js?v=20261219f';
+import { icon } from './icons.js?v=20261219i';
 
 export async function api(method, path, body) {
   const opts = { method, headers: {} };
@@ -84,16 +84,24 @@ export function toast(msg, kind = 'info', ms = 2600) {
 export function openModal(title, bodyEl, actions = [], opts = {}) {
   const root = document.getElementById('modalRoot');
   const backdrop = el('div', { class: 'modal-backdrop' });
+  // 桌面外壳：原生内嵌视图总在最上层，弹窗打开期间先收起视图，关闭动画结束后再恢复
+  const canHold = !!(window.wbDesktop && window.wbDesktop.holdView);
+  let held = false;
+  if (canHold) { try { window.wbDesktop.holdView(true); held = true; } catch (e) { held = false; } }
+  const releaseHold = () => {
+    if (!held) return;
+    held = false;
+    try { window.wbDesktop.holdView(false); } catch (e) { /* ignore */ }
+  };
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
     document.removeEventListener('keydown', onKey);
     backdrop.classList.add('closing');
-    const remove = () => backdrop.remove();
+    const finish = () => { releaseHold(); if (opts.onClose) opts.onClose(); };
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduce) remove(); else setTimeout(remove, 150);
-    if (opts.onClose) opts.onClose();
+    if (reduce) { backdrop.remove(); finish(); } else { setTimeout(() => { backdrop.remove(); finish(); }, 150); }
   };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   const foot = el('div', { class: 'modal-foot' });

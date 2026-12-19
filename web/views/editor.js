@@ -1,8 +1,8 @@
 // 流程编辑器：嵌套块画布 + 属性面板 + 实时投屏选点 + 启发式自动识别 + 调试
-import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219f';
-import { Screencast } from '../components/screencast.js?v=20261219f';
-import { DesktopPreview } from '../components/desktop_preview.js?v=20261219f';
-import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219f';
+import { api, el, ic, toast, openModal, uid } from '../lib/ui.js?v=20261219i';
+import { Screencast } from '../components/screencast.js?v=20261219i';
+import { DesktopPreview } from '../components/desktop_preview.js?v=20261219i';
+import { NODE_META, NODE_ORDER, LOOP_TYPES, renderFlow, nodeSummary } from '../components/flow_canvas.js?v=20261219i';
 
 export const fullscreen = true;
 
@@ -178,7 +178,11 @@ export async function render(app, { taskId }) {
   const btnGo = el('button', { class: 'sc-go', onclick: doGoto }, '前往');
   const btnModeBrowse = el('button', { class: 'sc-seg-btn', onclick: () => manualMode('browse'), title: '浏览模式：直接操作画面' }, ic('cursor'), '浏览');
   const btnModePick = el('button', { class: 'sc-seg-btn pick', onclick: () => manualMode('pick'), title: '选点模式：点击画面元素并选择操作' }, ic('target'), '选点');
-  const scBar = el('div', { class: 'sc-bar' }, btnBack, btnReload, urlInput, btnGo, el('span', { class: 'sc-seg' }, btnModeBrowse, btnModePick));
+  const btnPreviewFocus = el('button', {
+    class: 'sc-ibtn sc-focus-btn', type: 'button', title: '放大浏览界面（隐藏左右侧栏与调试面板，再点还原）',
+    'aria-label': '放大浏览界面', 'aria-pressed': 'false', onclick: () => togglePreviewFocus(),
+  }, ic('maximize'));
+  const scBar = el('div', { class: 'sc-bar' }, btnBack, btnReload, urlInput, btnGo, el('span', { class: 'sc-seg' }, btnModeBrowse, btnModePick), btnPreviewFocus);
 
   const loginText = el('span', { class: 'login-text' }, '');
   const btnLoginDone = el('button', { class: 'btn small primary', onclick: saveLogin }, '已完成登录');
@@ -398,6 +402,20 @@ export async function render(app, { taskId }) {
     if (mode === 'browse' && !pickReq) {
       setTip('浏览模式：可以直接在画面上点击 / 输入 / 滚动；切到「选点」可点选页面元素并配置提取', false);
     }
+  }
+
+  // 放大浏览界面：隐藏左右侧栏与调试抽屉，让内嵌浏览器占满窗口，再点还原
+  function togglePreviewFocus(force) {
+    const on = typeof force === 'boolean' ? force : !root.classList.contains('preview-focus');
+    root.classList.toggle('preview-focus', on);
+    btnPreviewFocus.innerHTML = '';
+    btnPreviewFocus.appendChild(ic(on ? 'minimize' : 'maximize'));
+    btnPreviewFocus.title = on ? '还原布局（显示左右侧栏与调试面板）' : '放大浏览界面（隐藏左右侧栏与调试面板，再点还原）';
+    btnPreviewFocus.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btnPreviewFocus.classList.toggle('active', on);
+    const refresh = () => { if (sc && typeof sc.syncBounds === 'function') sc.syncBounds(); };
+    requestAnimationFrame(refresh);
+    setTimeout(refresh, 240);
   }
 
   // ================= 会话 =================
@@ -993,7 +1011,7 @@ export async function render(app, { taskId }) {
   function handleCanvasScroll() {
     if (mode !== 'browse' || !lastPreviewBody || lastPreviewInPage || !sessionId || !sc) return;
     lastWheelAt = Date.now();
-    scheduleScrollPreview(80);
+    scheduleScrollPreview(0);
   }
 
   function scheduleScrollPreview(delay) {
@@ -1009,8 +1027,8 @@ export async function render(app, { taskId }) {
         lastPreviewInPage = !!(res && res.inPage);
         sc.showPreview(res || { ok: false, error: '预览失败' });
       } catch (e) { /* ignore transient network errors while scrolling */ }
-      if (Date.now() - lastWheelAt < 160) scheduleScrollPreview(90);
-    }, delay);
+      if (Date.now() - lastWheelAt < 150) scheduleScrollPreview(26);
+    }, delay || 0);
   }
 
   function rootForNodeTarget(node, target) {

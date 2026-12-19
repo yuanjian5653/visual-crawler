@@ -40,6 +40,8 @@ let viewVisible = false;
 let lastBounds = null;
 let attachedTabId = null;
 let pickKeyCapture = false;
+let viewHold = 0;          // >0 时临时隐藏原生视图（弹窗/遮罩打开期间）
+let fitApplyTimer = null;
 
 const KEY_ALIAS = { Up: 'ArrowUp', Down: 'ArrowDown', Left: 'ArrowLeft', Right: 'ArrowRight', Return: 'Enter', Esc: 'Escape' };
 const PICK_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape']);
@@ -137,6 +139,57 @@ function applyBounds() {
   const width = Math.max(1, Math.min(cw - x, Math.round(lastBounds.width || 1)));
   const height = Math.max(1, Math.min(ch - y, Math.round(lastBounds.height || 1)));
   try { t.view.setBounds({ x, y, width, height }); } catch (e) { /* ignore */ }
+  if (t.lastFitWidth !== width) {
+    t.lastFitWidth = width;
+    scheduleFitApply(40);
+  }
+}
+
+// ---------------- 页面自适应缩放：固定宽度的桌面站点缩小到当前视图宽度内，尽量显示完整页面 ----------------
+function fitZoomFor(tab) {
+  if (!tab || tab.fitOff) return 1;
+  const width = tab.lastFitWidth || 0;
+  if (!tab.layoutWidth || !width || width >= tab.layoutWidth) return 1;
+  return Math.max(0.35, Math.round((width / tab.layoutWidth) * 1000) / 1000);
+}
+
+function applyFitZoom(tab) {
+  if (!tab || !tab.wc || tab.wc.isDestroyed()) return;
+  const z = fitZoomFor(tab);
+  if (Math.abs((tab.zoom || 1) - z) < 0.006) return;
+  tab.zoom = z;
+  try { tab.wc.setZoomFactor(z); } catch (e) { /* ignore */ }
+}
+
+function scheduleFitApply(delay = 40) {
+  if (fitApplyTimer) clearTimeout(fitApplyTimer);
+  fitApplyTimer = setTimeout(() => {
+    fitApplyTimer = null;
+    applyFitZoom(activeTab());
+  }, delay);
+}
+
+// 先以 100% 缩放测量页面自然布局宽度：超出视口（固定宽度站点）时记录 layoutWidth，供缩放适配使用；响应式页面保持 100%
+function measureFit(tab, delay = 420) {
+  if (!tab || !tab.wc || tab.wc.isDestroyed()) return;
+  if (tab._fitTimer) clearTimeout(tab._fitTimer);
+  tab._fitTimer = setTimeout(async () => {
+    tab._fitTimer = null;
+    if (!tab.wc || tab.wc.isDestroyed()) return;
+    try {
+      tab.zoom = 1;
+      tab.wc.setZoomFactor(1);
+      await new Promise((r) => setTimeout(r, 60));
+      if (tab.wc.isDestroyed()) return;
+      const res = await tab.wc.executeJavaScript(
+        '(() => { const d = document.documentElement; const b = document.body;'
+        + ' const sw = Math.max(d ? d.scrollWidth : 0, b ? b.scrollWidth : 0, d ? d.clientWidth : 0);'
+        + ' return { sw: sw || 0, iw: window.innerWidth || 0 }; })()'
+      );
+      tab.layoutWidth = (res && res.sw > res.iw + 4) ? Math.min(res.sw, 4000) : 0;
+    } catch (e) { /* 页面不可执行脚本（错误页/跳转中）时忽略 */ }
+    applyFitZoom(tab);
+  }, delay);
 }
 
 function detachAllViews() {
@@ -149,6 +202,7 @@ function detachAllViews() {
 
 function showActiveView() {
   if (!mainWin || mainWin.isDestroyed()) return;
+  if (viewHold > 0) { detachAllViews(); return; }
   const t = activeTab();
   if (!t) return;
   // 先全部移除再挂当前标签，保证原生视图始终在最上层
@@ -164,7 +218,7 @@ function createTab(rawUrl, opts = {}) {
   const key = '__wb_tab_' + id + '_' + Math.random().toString(36).slice(2, 8);
   const view = new WebContentsView({ webPreferences: { backgroundThrottling: false } });
   const wc = view.webContents;
-  const tab = { id, key, view, wc, title: '', url: '', loading: false };
+  const tab = { id, key, view, wc, title: '', url: '', loading: false, layoutWidth: 0, lastFitWidth: 0, zoom: 1, fitOff: false, _fitTimer: null };
   wc.setUserAgent(TARGET_UA);
   // 新窗口 / target=_blank：在桌面外壳内开新标签，而不是弹独立窗口
   wc.setWindowOpenHandler(({ url }) => {
@@ -184,6 +238,8 @@ function createTab(rawUrl, opts = {}) {
       wc.on(ev, () => {
         if (ev === 'dom-ready' || ev === 'did-finish-load') mark();
         updateTabInfo(tab);
+        if (ev === 'did-finish-load') measureFit(tab, 420);
+        if (ev === 'did-navigate') measureFit(tab, 620);
         broadcastTabs();
         if (tab.id === activeTabId) sendNav();
       });
@@ -213,6 +269,7 @@ function closeTab(id) {
   const idx = tabs.findIndex((t) => t.id === id);
   if (idx < 0) return false;
   const [tab] = tabs.splice(idx, 1);
+  if (tab._fitTimer) { clearTimeout(tab._fitTimer); tab._fitTimer = null; }
   if (mainWin && !mainWin.isDestroyed()) {
     try { mainWin.contentView.removeChildView(tab.view); } catch (e) { /* ignore */ }
   }
@@ -275,7 +332,11 @@ function createWindow() {
   const markShell = () => {
     mainWin.webContents.executeJavaScript('try { window.__wbShell = true; } catch (e) {}').catch(() => {});
   };
-  mainWin.webContents.on('did-finish-load', markShell);
+  // 每次加载外壳页面都恢复 100% 缩放（页面适配缩放按站点主机名记忆，避免本地调试把外壳 UI 也缩小）
+  mainWin.webContents.on('did-finish-load', () => {
+    try { mainWin.webContents.setZoomFactor(1); } catch (e) { /* ignore */ }
+    markShell();
+  });
   // 外壳页面整页导航/刷新（非 hash 路由）时先收起原生视图，避免遮住新页面
   mainWin.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace && viewVisible) {
@@ -308,7 +369,8 @@ function registerIpc() {
   ipcMain.handle('wb:view-state', () => {
     const t = tabs.find((x) => x.id === attachedTabId) || null;
     return {
-      visible: !!viewVisible,
+      visible: !!viewVisible && viewHold === 0 && !!attachedTabId,
+      hold: viewHold,
       bounds: lastBounds,
       activeId: activeTabId || '',
       activeKey: t ? t.key : '',
@@ -349,6 +411,17 @@ function registerIpc() {
     if (!mainWin || mainWin.isDestroyed()) return;
     detachAllViews();
     viewVisible = false;
+  });
+
+  // 弹窗/遮罩打开期间临时收起原生视图（可嵌套多个弹窗），全部关闭后恢复
+  ipcMain.on('wb:hold-view', (_e, on) => {
+    viewHold = Math.max(0, viewHold + (on ? 1 : -1));
+    if (!mainWin || mainWin.isDestroyed()) return;
+    if (viewHold > 0) {
+      detachAllViews();
+    } else if (viewVisible) {
+      showActiveView();
+    }
   });
 
   ipcMain.on('wb:set-pick-keys', (_e, on) => {
