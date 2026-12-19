@@ -24,13 +24,24 @@ def _settings_timeout(ctx, node=None, default=None):
     return int(ctx.settings.get("default_timeout_ms") or 15000)
 
 
-async def _sleep_ms(ms):
+async def _sleep_ms(ms, ctx=None):
+    """等待指定毫秒；传入 ctx 时监听停止信号，长等待/重试间隔期间点「停止」可立即中断。"""
     try:
         ms = int(ms or 0)
     except Exception:
         ms = 0
-    if ms > 0:
-        await asyncio.sleep(min(ms, 600000) / 1000)
+    if ms <= 0:
+        return
+    seconds = min(ms, 600000) / 1000
+    if ctx is not None and getattr(ctx, "stop_event", None) is not None:
+        if ctx.stop_event.is_set():
+            raise StopRun()
+        try:
+            await asyncio.wait_for(ctx.stop_event.wait(), timeout=seconds)
+            raise StopRun()
+        except asyncio.TimeoutError:
+            return
+    await asyncio.sleep(seconds)
 
 
 _WITHIN_SKIP = {"loop_item": 0, "loop_outer": 1, "loop_outer2": 2}
@@ -126,7 +137,7 @@ async def h_open(interp, node):
             ctx.log(f"打开网页等待超时（{wait_until}），继续后续步骤：{url}", "warn", node.get("id", ""))
         else:
             raise NodeError(f"打开网页失败：{_short(exc)}")
-    await _sleep_ms(node.get("wait_after_ms", 0))
+    await _sleep_ms(node.get("wait_after_ms", 0), ctx)
     ctx.log(f"已打开：{ctx.page.url}", "info", node.get("id", ""))
 
 
@@ -145,7 +156,7 @@ async def h_wait(interp, node):
                 return
             raise NodeError(f"等待元素出现超时（{timeout}ms）：{_short(exc)}")
     else:
-        await _sleep_ms(node.get("ms", 1000))
+        await _sleep_ms(node.get("ms", 1000), ctx)
 
 
 async def h_click(interp, node):
@@ -250,7 +261,7 @@ async def h_scroll(interp, node):
             except Exception as exc:
                 raise NodeError(f"滚动容器失败：{_short(exc)}")
             if i < times - 1:
-                await _sleep_ms(interval)
+                await _sleep_ms(interval, ctx)
         return
     js = """(mode) => {
         if (mode === 'bottom') window.scrollTo(0, document.documentElement.scrollHeight || document.body.scrollHeight);
@@ -262,7 +273,7 @@ async def h_scroll(interp, node):
         except Exception as exc:
             raise NodeError(f"滚动页面失败：{_short(exc)}")
         if i < times - 1:
-            await _sleep_ms(interval)
+            await _sleep_ms(interval, ctx)
 
 
 async def h_back(interp, node):
@@ -416,7 +427,7 @@ async def h_loop_page(interp, node):
                 await ctx.page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight || document.body.scrollHeight)")
             except Exception:
                 pass
-            await _sleep_ms(interval)
+            await _sleep_ms(interval, ctx)
             after = await _scroll_height(ctx.page)
             return after > before
 
@@ -480,7 +491,7 @@ async def h_loop_page(interp, node):
                 else:
                     ctx.log(f"第 {page_no} 页打开失败，结束 URL 翻页：{_short(exc)}", "warn", nid)
                     break
-            await _sleep_ms(wait_ms)
+            await _sleep_ms(wait_ms, ctx)
             ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
             try:
                 await interp.run(children)
@@ -501,7 +512,7 @@ async def h_loop_page(interp, node):
         for _ in range(done):
             if ctx.stop_event.is_set():
                 raise StopRun()
-            await _sleep_ms(wait_ms)
+            await _sleep_ms(wait_ms, ctx)
             try:
                 await ctx.page.wait_for_load_state("domcontentloaded", timeout=wait_load)
             except Exception:
@@ -516,7 +527,7 @@ async def h_loop_page(interp, node):
         if ctx.stop_event.is_set():
             raise StopRun()
         if page_no > 1:
-            await _sleep_ms(wait_ms)
+            await _sleep_ms(wait_ms, ctx)
             try:
                 await ctx.page.wait_for_load_state("domcontentloaded", timeout=wait_load)
             except Exception:

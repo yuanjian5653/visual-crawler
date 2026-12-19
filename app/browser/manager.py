@@ -15,10 +15,11 @@ from ..engine.context import RunContext
 from ..engine.errors import NodeError, StopAfter, StopRun
 from ..engine.interpreter import FlowInterpreter
 from ..flow import find_node, iter_nodes, normalize_settings
+from ..runtime_paths import data_dir as _data_dir
 from .session import VIEWPORT_H, VIEWPORT_W, BrowserSession
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-SHOTS_DIR = ROOT / "data" / "shots"
+SHOTS_DIR = _data_dir() / "shots"
 
 
 class Broadcaster:

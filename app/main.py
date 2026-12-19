@@ -14,8 +14,9 @@ from .api_misc import router as misc_router
 from .api_runs import router as runs_router
 from .api_tasks import router as tasks_router
 from .env_setup import use_project_temp
+from .runtime_paths import resource_root
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = resource_root()
 WEB_DIR = ROOT / "web"
 
 

@@ -6,7 +6,7 @@ import random
 import time
 
 from .errors import NodeError, StopAfter, StopRun
-from .nodes import HANDLERS
+from .nodes import HANDLERS, _sleep_ms
 
 
 class FlowInterpreter:
@@ -48,7 +48,7 @@ class FlowInterpreter:
         if delay > 0 or jitter > 0:
             # 随机抖动：固定节拍容易被风控识别，每次额外加 0..jitter 毫秒
             extra = random.randint(0, jitter) if jitter > 0 else 0
-            await asyncio.sleep(min(delay + extra, 30000) / 1000)
+            await _sleep_ms(min(delay + extra, 30000), ctx)
         ctx.emit({
             "t": "node", "phase": "start", "node_id": nid, "node_type": ntype,
             "title": node.get("title") or ntype,
@@ -86,7 +86,7 @@ class FlowInterpreter:
                         "title": node.get("title") or ntype, "attempt": attempt, "max": max_retry, "error": line,
                     })
                     if retry_delay > 0:
-                        await asyncio.sleep(retry_delay / 1000)
+                        await _sleep_ms(retry_delay, ctx)
         except StopRun:
             _end(False, "已停止")
             raise

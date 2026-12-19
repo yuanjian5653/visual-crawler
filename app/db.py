@@ -8,8 +8,10 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from .runtime_paths import data_dir
+
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(os.environ.get("APP_DB_PATH") or (ROOT / "data" / "app.db"))
+DB_PATH = Path(os.environ.get("APP_DB_PATH") or (data_dir() / "app.db"))
 
 
 def now() -> str:

@@ -5,13 +5,19 @@ import os
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from .runtime_paths import is_frozen, resource_root, temp_dir
+
+
+def _resolve_temp(root: Path | None) -> Path:
+    if is_frozen() or os.environ.get("APP_DATA_DIR") or os.environ.get("APP_TMP_DIR"):
+        return temp_dir()
+    base = Path(root) if root else resource_root()
+    return base / ".tmp"
 
 
 def use_project_temp(root: Path | None = None) -> Path:
-    """把 TMP/TEMP/TMPDIR 指向 <root>/.tmp，让 Playwright 的临时文件可写。"""
-    base = Path(root) if root else ROOT
-    tmp_dir = base / ".tmp"
+    """把 TMP/TEMP/TMPDIR 指向可写临时目录（打包版跟随 APP_DATA_DIR，开发环境为 <root>/.tmp）。"""
+    tmp_dir = _resolve_temp(root)
     tmp_dir.mkdir(parents=True, exist_ok=True)
     for var in ("TMP", "TEMP", "TMPDIR"):
         os.environ[var] = str(tmp_dir)
@@ -20,6 +26,6 @@ def use_project_temp(root: Path | None = None) -> Path:
 
 
 def project_temp(base: Path | None = None) -> Path:
-    p = (Path(base) if base else ROOT) / ".tmp"
+    p = _resolve_temp(base)
     p.mkdir(parents=True, exist_ok=True)
     return p

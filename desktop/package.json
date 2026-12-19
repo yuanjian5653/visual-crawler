@@ -1,13 +1,75 @@
 {
-  "name": "wb-desktop-prototype",
-  "version": "0.1.0",
-  "description": "Electron 外壳原型：内嵌 Chromium 浏览器视图 + 复用现有可视化采集编辑器",
+  "name": "visual-crawler-desktop",
+  "version": "1.0.0",
+  "description": "网店数据采集器桌面版：内嵌 Chromium 多标签浏览器 + 可视化采集编辑器（Electron）",
   "main": "main.js",
   "private": true,
   "scripts": {
-    "start": "node launch.js"
+    "start": "node launch.js",
+    "build:backend": "node ../tools/build_backend.js",
+    "dist": "electron-builder --win nsis",
+    "build": "node ../tools/build_backend.js && electron-builder --win nsis"
   },
   "devDependencies": {
-    "electron": "^43.3.0"
+    "electron": "^43.3.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.visualcrawler.desktop",
+    "productName": "VisualCrawler",
+    "copyright": "Visual Crawler",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "../dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "launch.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../build_backend/wb-backend",
+        "to": "backend",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "../app",
+        "to": "backend-src/app",
+        "filter": ["**/*", "!**/__pycache__/**", "!**/*.pyc"]
+      },
+      {
+        "from": "../web",
+        "to": "backend-src/web"
+      },
+      {
+        "from": "../run.py",
+        "to": "backend-src/run.py"
+      },
+      {
+        "from": "../data/pagination_dict.json",
+        "to": "backend-src/data/pagination_dict.json"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "VisualCrawler-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "网店数据采集器",
+      "uninstallDisplayName": "网店数据采集器"
+    }
   }
 }

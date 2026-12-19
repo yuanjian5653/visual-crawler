@@ -7,9 +7,12 @@ from pathlib import Path
 
 from .browser.session import SCAN_JS
 from .flow import new_node_id
+from .runtime_paths import data_dir, resource_root
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = resource_root()
 DICT_PATH = ROOT / "data" / "pagination_dict.json"
+if not DICT_PATH.exists():
+    DICT_PATH = data_dir() / "pagination_dict.json"
 _DICT: dict | None = None
 
 

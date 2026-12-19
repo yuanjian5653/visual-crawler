@@ -465,6 +465,41 @@ def main():
     check("有头选点高亮用 rAF 即时跟随滚动", "redrawSoon" in (ROOT / "app" / "browser" / "pick_inpage.js").read_text(encoding="utf-8"))
     check("有头选择器预览用 rAF 即时跟随滚动", "paintNow" in (ROOT / "app" / "browser" / "preview_probe.js").read_text(encoding="utf-8"))
 
+    # ---------------- 打包分发 ----------------
+    section("打包分发")
+    pkg = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
+    build = pkg.get("build", {})
+    check("desktop/package.json 配置 electron-builder（nsis + extraResources）",
+          build.get("win", {}).get("target") and build.get("nsis", {}).get("oneClick") is False
+          and any("backend" in (x.get("to", "") if isinstance(x, dict) else "") for x in build.get("extraResources", [])))
+    check("desktop/package.json 提供 build:backend / dist 脚本",
+          "build:backend" in pkg.get("scripts", {}) and "dist" in pkg.get("scripts", {}))
+    icon = ROOT / "desktop" / "build" / "icon.ico"
+    check("应用图标 desktop/build/icon.ico 存在", icon.exists() and icon.stat().st_size > 1000 and icon.read_bytes()[:4] == b"\x00\x00\x01\x00")
+    check("PyInstaller 配置与构建脚本存在",
+          (ROOT / "tools" / "wb_backend.spec").exists() and (ROOT / "tools" / "build_backend.js").exists())
+    spec_txt = (ROOT / "tools" / "wb_backend.spec").read_text(encoding="utf-8")
+    check("wb_backend.spec 收集前端/模板/探测脚本资源",
+          '"web"' in spec_txt and "app/templates" in spec_txt and "app/browser" in spec_txt and "pagination_dict.json" in spec_txt)
+    check("desktop/main.js 支持打包资源根/内置后端候选/端口顺延/数据目录覆盖",
+          "process.resourcesPath" in desk_main and "backendCandidates" in desk_main and "chooseBackendPort" in desk_main
+          and "WB_USER_DATA" in desk_main and "wb-backend.exe" in desk_main)
+    check("desktop/main.js 在 setPath(userData) 前准备用户数据目录", "mkdirSync(USER_DATA_DIR" in desk_main and desk_main.index("mkdirSync(USER_DATA_DIR") < desk_main.index("app.setPath('userData'"))
+    rp = (ROOT / "app" / "runtime_paths.py").read_text(encoding="utf-8")
+    check("runtime_paths 区分只读资源目录与可写数据目录", "def resource_root" in rp and "def data_dir" in rp and "APP_DATA_DIR" in rp)
+    check("db/main/autodetect/manager 使用 runtime_paths 的可写/资源路径",
+          "runtime_paths" in (ROOT / "app" / "db.py").read_text(encoding="utf-8")
+          and "resource_root" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+          and "runtime_paths" in (ROOT / "app" / "autodetect.py").read_text(encoding="utf-8")
+          and "data_dir" in (ROOT / "app" / "browser" / "manager.py").read_text(encoding="utf-8"))
+    nodes_src = (ROOT / "app" / "engine" / "nodes.py").read_text(encoding="utf-8")
+    interp_src = (ROOT / "app" / "engine" / "interpreter.py").read_text(encoding="utf-8")
+    check("等待/重试延迟监听停止信号（_sleep_ms 接收 ctx）",
+          "async def _sleep_ms(ms, ctx=None)" in nodes_src and "stop_event" in nodes_src and "_sleep_ms(retry_delay, ctx)" in interp_src)
+    import re as _re
+    bare = [ln.strip() for ln in nodes_src.splitlines() if "await _sleep_ms(" in ln and "ctx" not in ln]
+    check("引擎内所有 await _sleep_ms 调用均传入 ctx", not bare, bare[:3])
+
     # ---------------- 收尾 ----------------
     print("\n" + "=" * 52)
     print(f"通过 {PASSES} 项，失败 {len(FAILS)} 项")

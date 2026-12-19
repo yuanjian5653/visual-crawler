@@ -4,6 +4,7 @@
 设计参考八爪鱼采集器 10.2.1 的 REA 逆向分析（`docs/octoparse-analysis/`），实现见 `docs/设计方案.md`。
 **详细操作教程见 [`docs/操作指南.md`](docs/操作指南.md)**（界面说明、10 节点配置、手动复刻小米模板、排查清单）。
 **桌面原型（Electron 内嵌 Chromium，复刻八爪鱼流畅交互）见 [`docs/Electron桌面原型.md`](docs/Electron桌面原型.md)**：双击 `start_desktop.bat` 或 `cd desktop && npm start`（多标签内嵌浏览器、桌面选点键盘导航 ↑↓←→/Enter/Esc、正式运行复用内嵌页面、登录态保存与复用）。
+**Windows 安装包（双击即用，无需装 Python）**：`dist/VisualCrawler-Setup-1.0.0.exe`（约 179MB，Electron 外壳 + PyInstaller 内置后端）；重新构建见下方「打包分发」。
 
 > 旧版（表单式任务 + 小米专用接口采集器）已归档到 `legacy/v1/`。
 
@@ -98,6 +99,8 @@ http://127.0.0.1:8000
 app/
   main.py            FastAPI 装配（REST + WS + 静态前端 + 生命周期）
   db.py              SQLite schema 与查询
+  runtime_paths.py   运行期路径：只读资源目录（源码/打包 _MEIPASS）与可写数据目录（%APPDATA% / 项目 data）
+  env_setup.py       临时目录重定向（规避 %TEMP% 不可写导致 Playwright EPERM）
   flow.py            流程校验/规范化/字段 schema 收集
   api_tasks.py api_runs.py api_editor.py api_misc.py
   engine/            interpreter.py（解释器） nodes.py（10 节点） context.py formatters.py errors.py
@@ -106,6 +109,7 @@ app/
   autodetect.py      启发式识别（列表候选/翻页打分/流程骨架）
   export.py          CSV / JSON / XLSX 导出
   templates/         books.json + xiaomi/jd/taobao/pdd 完整流程模板
+desktop/             Electron 桌面版（main.js / preload.js / launch.js / build/icon.ico / package.json 含 electron-builder 配置）
 web/
   index.html style.css app.js（hash 路由）
   lib/ui.js          api / DOM 工具 / 图标包装 / toast / modal
@@ -116,10 +120,13 @@ data/
   app.db             运行时生成（SQLite）
   pagination_dict.json  翻页识别词典（从八爪鱼词典提炼的通用文本/class）
   shots/             运行失败截图
-tests/offline_check.py  离线自检（99 项）
-docs/                设计方案.md、octoparse-analysis/（REA 逆向分析）
+tests/offline_check.py  离线自检（172 项）
+docs/                设计方案.md、操作指南.md、Electron桌面原型.md、octoparse-analysis/（REA 逆向分析）
 legacy/v1/           旧版归档
-tools/asar_reader.py Electron ASAR 读取器（逆向用）
+tools/
+  asar_reader.py     Electron ASAR 读取器（逆向用）
+  build_backend.js   PyInstaller 构建脚本（node tools/build_backend.js）
+  wb_backend.spec    PyInstaller 配置（内置后端：FastAPI + Playwright + 模板/前端资源）
 ```
 
 ## 关键实现说明
@@ -132,6 +139,22 @@ tools/asar_reader.py Electron ASAR 读取器（逆向用）
 - **无头默认**：编辑器会话与运行任务默认无头（`settings.headless = true`），不会自动弹出真实浏览器窗口；浏览/选点/登录都在页面内投屏完成。确实需要真实窗口时，在编辑器工具栏打开「有头」开关（会重建为有头浏览器并记入任务设置）。
 - **数据结构模型**：运行页「数据」tab 由 `web/components/data_model.js` 渲染 —— 主表/子表卡片只显示列标签（含主键 `seq`、外键 `parent_seq`），主表与子表用 SVG 曲线连成 1:N；点击表卡片切换下方详细数据，点击列标签定位并高亮对应列。
 - **Windows 注意**：`%TEMP%` 不可写会让 Playwright 报 EPERM，`run.py` 启动时把 TMP/TEMP 指到项目 `.tmp/`；`data/app.db` 为全新 schema（旧库已移到 `legacy/v1/data/`）。
+
+## 打包分发（Windows 安装包）
+
+```powershell
+cd desktop
+npm install          # 首次：安装 electron / electron-builder
+npm run build        # 构建内置后端（PyInstaller）+ electron-builder 打 NSIS 安装包
+# 产物：dist/VisualCrawler-Setup-1.0.0.exe（约 179MB）与免安装目录 dist/win-unpacked/
+```
+
+- **安装包**：双击安装（默认按用户装到 `%LOCALAPPDATA%\Programs\VisualCrawler`，可改目录），创建桌面/开始菜单快捷方式「网店数据采集器」；卸载在 Windows「设置 → 应用」或安装目录的 `Uninstall VisualCrawler.exe`。
+- **内置后端**：`resources/backend/wb-backend.exe`（PyInstaller，带 Python 运行时与 Playwright 驱动），用户机无需装 Python；若内置后端缺失/启动失败，依次回退 `WB_PYTHON`、`resources/backend-src/.venv`、PATH 里的 `python` / `py -3` 运行 `backend-src/run.py`。每次尝试写入 `%APPDATA%\VisualCrawlerDesktop\backend.log`。
+- **数据位置**：打包版把数据库、登录态、Chromium 用户数据、临时文件、截图都写到 `%APPDATA%\VisualCrawlerDesktop\`（安装目录只读）；`WB_USER_DATA=<目录>` 可改位置（便携/测试），不可写时回退 `%TEMP%\VisualCrawlerDesktop`。
+- **端口**：默认后端 8000 / CDP 9223；8000 被占用时自动顺延 8001~8010。
+- **浏览器**：正式运行仍用本机 Chrome 或 Edge（Win10/11 自带 Edge 即可）。
+- 详细构建步骤、产物清单与实测记录见 [`docs/Electron桌面原型.md`](docs/Electron桌面原型.md) 的「打包分发」一节。
 
 ## 运行自检
 

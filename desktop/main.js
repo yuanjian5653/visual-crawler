@@ -3,16 +3,38 @@
 // - 用多个 WebContentsView 实现多标签内嵌浏览器（原生 Chromium 渲染，不走投屏）
 // - 每个标签写入唯一标记（window.name / window.__wbTabKey），Python 后端 Playwright 经 CDP 按标记接入当前标签
 // - 选点模式下截获方向键 / Enter / Esc 转交 UI，实现桌面模式的键盘导航
-const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const { spawn } = require('child_process');
 
-const ROOT = path.resolve(__dirname, '..');
+const IS_PACKAGED = app.isPackaged;
+// 开发运行：项目根目录；打包后：安装目录 resources/（后端可执行文件、源码回退与静态资源都在这里）
+const ROOT = IS_PACKAGED ? process.resourcesPath : path.resolve(__dirname, '..');
 const BACKEND_PORT = Number(process.env.WB_BACKEND_PORT || 8000);
 const CDP_PORT = Number(process.env.WB_CDP_PORT || 9223);
-const UI_URL = `http://127.0.0.1:${BACKEND_PORT}`;
+let backendPort = BACKEND_PORT;
+let UI_URL = `http://127.0.0.1:${backendPort}`;
+// 打包后用户数据放到 %APPDATA%\\VisualCrawlerDesktop（安装目录只读，数据库/登录态/日志都写这里）
+// WB_USER_DATA 可覆盖用户数据目录（便携/测试用）；若目标位置不可写（权限/只读/磁盘），回退到系统临时目录保证能启动
+let USER_DATA_DIR = process.env.WB_USER_DATA || (IS_PACKAGED
+  ? path.join(app.getPath('appData'), 'VisualCrawlerDesktop')
+  : path.join(__dirname, '.user-data'));
+try { fs.mkdirSync(USER_DATA_DIR, { recursive: true }); } catch (e) { /* 下面检查可写性 */ }
+if (!fs.existsSync(USER_DATA_DIR)) {
+  try {
+    const fallback = path.join(os.tmpdir(), 'VisualCrawlerDesktop');
+    fs.mkdirSync(fallback, { recursive: true });
+    console.error('[shell] 用户数据目录不可写：' + USER_DATA_DIR + '，改用：' + fallback);
+    USER_DATA_DIR = fallback;
+  } catch (e) {
+    console.error('[shell] 无法创建用户数据目录：' + USER_DATA_DIR + '（' + e.message + '）');
+  }
+}
+const DATA_DIR = IS_PACKAGED || process.env.WB_USER_DATA ? path.join(USER_DATA_DIR, 'data') : path.join(ROOT, 'data');
+const BACKEND_LOG = IS_PACKAGED || process.env.WB_USER_DATA ? path.join(USER_DATA_DIR, 'backend.log') : path.join(__dirname, '.backend.log');
 const TARGET_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 const TARGET_PLACEHOLDER = 'data:text/html;charset=utf-8,' + encodeURIComponent(
   '<!doctype html><meta charset="utf-8"><title>新标签页</title>'
@@ -21,7 +43,8 @@ const TARGET_PLACEHOLDER = 'data:text/html;charset=utf-8,' + encodeURIComponent(
   + '<div>内嵌 Chromium 已就绪<br><span style="opacity:.7">在左侧地址栏输入网址，或从流程「运行到选中」开始浏览</span></div></body>'
 );
 
-app.setPath('userData', path.join(__dirname, '.user-data'));
+// 必须在 singleInstanceLock / Chromium 初始化前指定用户数据目录（首次运行打包版时目录尚未存在）
+app.setPath('userData', USER_DATA_DIR);
 app.commandLine.appendSwitch('remote-debugging-port', String(CDP_PORT));
 app.commandLine.appendSwitch('remote-allow-origins', '*');
 
@@ -48,42 +71,161 @@ const PICK_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'E
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-function fetchHealth(timeoutMs = 1000) {
+const net = require('net');
+
+function fetchHealthData(timeoutMs = 1000, url = UI_URL) {
   return new Promise((resolve) => {
-    const req = http.get(UI_URL + '/api/health', { timeout: timeoutMs }, (res) => {
+    const req = http.get(url + '/api/health', { timeout: timeoutMs }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
       res.on('end', () => {
-        try { resolve(JSON.parse(data).ok === true); } catch (e) { resolve(false); }
+        try {
+          const obj = JSON.parse(data);
+          resolve(res.statusCode === 200 && obj && obj.ok === true ? obj : null);
+        } catch (e) { resolve(null); }
       });
     });
-    req.on('error', () => resolve(false));
-    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
   });
 }
 
-async function ensureBackend() {
-  if (await fetchHealth(800)) return;
-  const venvPy = path.join(ROOT, '.venv', 'Scripts', 'python.exe');
-  const py = process.env.WB_PYTHON || (fs.existsSync(venvPy) ? venvPy : 'python');
-  let logStream = null;
-  try { logStream = fs.createWriteStream(path.join(__dirname, '.backend.log'), { flags: 'a' }); } catch (e) { /* ignore */ }
-  backendChild = spawn(py, ['run.py', '--port', String(BACKEND_PORT)], {
-    cwd: ROOT,
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+function fetchHealth(timeoutMs = 1000, url = UI_URL) {
+  return fetchHealthData(timeoutMs, url).then((d) => !!d);
+}
+
+/** 检查本机端口是否可监听（用于 8000 被其他程序占用时自动顺延端口） */
+function canListen(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.once('listening', () => { try { srv.close(() => resolve(true)); } catch (e) { resolve(true); } });
+    srv.listen(port, '127.0.0.1');
   });
-  if (logStream) {
-    backendChild.stdout.on('data', (d) => logStream.write(d));
-    backendChild.stderr.on('data', (d) => logStream.write(d));
+}
+
+async function chooseBackendPort() {
+  for (let p = BACKEND_PORT; p <= BACKEND_PORT + 10; p++) {
+    if (await canListen(p)) {
+      backendPort = p;
+      UI_URL = `http://127.0.0.1:${p}`;
+      return p;
+    }
   }
-  backendChild.on('exit', () => { backendChild = null; });
-  for (let i = 0; i < 90; i++) {
-    if (await fetchHealth(500)) return;
-    await sleep(500);
+  throw new Error(`端口 ${BACKEND_PORT}-${BACKEND_PORT + 10} 均被占用，无法启动本地服务。`);
+}
+
+/** 后端启动候选：打包环境优先内置 PyInstaller 可执行文件，其次自动探测 Python + 源码回退 */
+function backendCandidates() {
+  const list = [];
+  if (IS_PACKAGED || process.env.WB_USE_BUNDLED_BACKEND === '1') {
+    const exe = path.join(ROOT, 'backend', 'wb-backend.exe');
+    if (fs.existsSync(exe)) {
+      list.push({ label: '内置后端 wb-backend.exe', exe, args: [], cwd: path.dirname(exe) });
+    }
   }
-  throw new Error('后端服务启动超时：' + UI_URL);
+  const srcRoot = IS_PACKAGED ? path.join(ROOT, 'backend-src') : ROOT;
+  const runPy = path.join(srcRoot, 'run.py');
+  if (fs.existsSync(runPy)) {
+    const pys = [];
+    if (process.env.WB_PYTHON) pys.push(process.env.WB_PYTHON);
+    // 打包后的源码回退：允许在 backend-src 下放置 .venv；开发环境用项目 .venv
+    const venvPy = path.join(srcRoot, '.venv', 'Scripts', 'python.exe');
+    if (fs.existsSync(venvPy) && !pys.includes(venvPy)) pys.push(venvPy);
+    if (!IS_PACKAGED) {
+      const devVenv = path.join(ROOT, '.venv', 'Scripts', 'python.exe');
+      if (fs.existsSync(devVenv) && !pys.includes(devVenv)) pys.push(devVenv);
+    }
+    for (const py of pys) list.push({ label: 'Python: ' + py, exe: py, args: [runPy], cwd: srcRoot });
+    // 系统 PATH 中的 Python（python / py -3 启动器）
+    list.push({ label: 'python（PATH）', exe: 'python', args: [runPy], cwd: srcRoot });
+    if (process.platform === 'win32') list.push({ label: 'py -3（PATH）', exe: 'py', args: ['-3', runPy], cwd: srcRoot });
+  }
+  return list;
+}
+
+async function ensureBackend() {
+  const info = await fetchHealthData(800);
+  if (info) {
+    if (!IS_PACKAGED) return; // 开发环境直接复用已在运行的后端
+    // 打包版：只有 8000 上运行的就是打包版的数据库才复用（残留实例）；若被开发版/其他服务占用则换端口启动自己的后端
+    try {
+      const want = path.resolve(DATA_DIR, 'app.db').toLowerCase();
+      const got = path.resolve(String(info.db || '')).toLowerCase();
+      if (want === got) return;
+    } catch (e) { /* ignore */ }
+  }
+  await chooseBackendPort();
+  const candidates = backendCandidates();
+  if (!candidates.length) {
+    throw new Error('未找到后端程序：缺少内置 wb-backend.exe，也未找到 backend-src/run.py 或可用的 Python 环境。');
+  }
+  let logStream = null;
+  try {
+    fs.mkdirSync(path.dirname(BACKEND_LOG), { recursive: true });
+    logStream = fs.createWriteStream(BACKEND_LOG, { flags: 'w' });
+  } catch (e) { logStream = null; }
+  const writeLog = (line) => { try { if (logStream) logStream.write(line); } catch (e) { /* ignore */ } };
+
+  const baseEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' };
+  if (IS_PACKAGED) {
+    // 打包版：数据库/截图/临时目录统一指向用户可写目录，避免写入只读的安装目录
+    baseEnv.APP_DATA_DIR = DATA_DIR;
+    baseEnv.APP_DB_PATH = path.join(DATA_DIR, 'app.db');
+    baseEnv.APP_TMP_DIR = path.join(DATA_DIR, 'tmp');
+  }
+
+  let lastErr = '';
+  for (const cand of candidates) {
+    writeLog('\n===== 尝试启动后端：' + cand.label + ' =====\n');
+    let child;
+    try {
+      child = spawn(cand.exe, cand.args.concat(['--port', String(backendPort)]), {
+        cwd: cand.cwd,
+        env: baseEnv,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      lastErr = `${cand.label} 启动失败：${e.message}`;
+      writeLog(lastErr + '\n');
+      continue;
+    }
+    backendChild = child;
+    let exited = false;
+    child.on('error', (err) => {
+      exited = true;
+      lastErr = `${cand.label} 无法执行：${err.message}`;
+      writeLog(lastErr + '\n');
+      if (backendChild === child) backendChild = null;
+    });
+    child.stdout.on('data', (d) => writeLog(d));
+    child.stderr.on('data', (d) => writeLog(d));
+    child.on('exit', (code, signal) => {
+      exited = true;
+      try { if (backendChild === child) backendChild = null; } catch (e) { /* ignore */ }
+      writeLog(`\n[backend exit] code=${code} signal=${signal || ''}\n`);
+    });
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      if (await fetchHealth(500)) {
+        writeLog(`[backend] ${cand.label} 启动成功，端口 ${backendPort}\n`);
+        try { if (logStream) logStream.end(); } catch (e) { /* ignore */ }
+        return;
+      }
+      if (exited) break;
+      await sleep(300);
+    }
+    if (!exited) {
+      lastErr = `${cand.label} 启动超时（30 秒）`;
+      try { child.kill(); } catch (e) { /* ignore */ }
+    } else if (!lastErr || !lastErr.startsWith(cand.label)) {
+      lastErr = `${cand.label} 启动失败（退出码 ${child.exitCode}，可能缺少 Python 依赖或端口被占用）`;
+    }
+    try { if (backendChild === child) backendChild = null; } catch (e) { /* ignore */ }
+  }
+  try { if (logStream) logStream.end(); } catch (e) { /* ignore */ }
+  throw new Error((lastErr || '后端服务启动失败') + '\n\n启动日志：' + BACKEND_LOG);
 }
 
 // ---------------- 标签管理 ----------------
@@ -337,17 +479,23 @@ function createWindow() {
     try { mainWin.webContents.setZoomFactor(1); } catch (e) { /* ignore */ }
     markShell();
   });
-  // 外壳页面整页导航/刷新（非 hash 路由）时先收起原生视图，避免遮住新页面
+  // 外壳页面整页导航/刷新（非 hash 路由）时先收起原生视图，避免遮住新页面；
+  // 同时重置弹窗挂起计数（旧页面的 modal 不会再有 close 回调，避免视图永久不可见）
   mainWin.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace && viewVisible) {
-      detachAllViews();
-      viewVisible = false;
+    if (isMainFrame && !isInPlace) {
+      viewHold = 0;
+      if (viewVisible) {
+        detachAllViews();
+        viewVisible = false;
+      }
     }
   });
   mainWin.loadURL(UI_URL + '/#/tasks');
   mainWin.on('closed', () => {
     mainWin = null;
     viewVisible = false;
+    viewHold = 0;
+    if (fitApplyTimer) { clearTimeout(fitApplyTimer); fitApplyTimer = null; }
     for (const t of tabs.splice(0, tabs.length)) {
       try { t.wc.close(); } catch (e) { /* ignore */ }
     }
@@ -476,6 +624,7 @@ app.whenReady().then(async () => {
     await ensureBackend();
   } catch (e) {
     console.error(e);
+    try { dialog.showErrorBox('网店数据采集器启动失败', String((e && e.message) || e)); } catch (err) { /* ignore */ }
     app.quit();
     return;
   }

@@ -14,7 +14,7 @@ npm start          # 等价于 node launch.js
 ```
 
 - 默认后端端口 `8000`、CDP 端口 `9223`。如果本机已有 `run.py` 在运行会直接复用；否则 Electron 会自动拉起 `.venv/Scripts/python.exe run.py --port 8000`。
-- 可用环境变量覆盖：`WB_BACKEND_PORT`、`WB_CDP_PORT`、`WB_PYTHON`。
+- 可用环境变量覆盖：`WB_BACKEND_PORT`、`WB_CDP_PORT`、`WB_PYTHON`、`WB_USER_DATA`（自定义用户数据目录，见打包分发）。
 - 在远程/沙箱环境启动 Electron 若遇到沙箱报错，可附加参数：`node launch.js --no-sandbox --disable-gpu`。
 
 ## 功能一览
@@ -90,8 +90,52 @@ Electron 主窗口（加载现有编辑器 web UI）
 - 正式运行复用内嵌页面时，运行会在新建的标签页里进行；运行期间切到别的标签页不会中断本次运行。切换到别的标签页时结果页的观看面板会继续显示运行标签页（前端会自动把它切回激活标签），也可能出现面板显示的是其他标签页的短暂瞬间。
 - 观看画面时原生视图永远盖在右侧面板上方，因此只能看到内嵌页面本身；面板的标题/URL/状态来自标签事件同步。UI 页截图（如 Playwright `page.screenshot`）不会包含原生视图内容，属正常现象。
 - Electron 内嵌页面使用独立的持久化分区（`desktop/.user-data`），在桌面模式里登录过的站点下次启动仍保持登录。
-- 未做打包（electron-builder）；当前通过 `npm start` 运行原型。
+- 已提供 Windows 安装包构建（见下方「打包分发」）；日常开发仍可直接 `npm start`。
 - Electron 版本：`^43.3.0`（本机已安装 `desktop/node_modules/electron/dist` 并配置 `path.txt`，可直接启动）。
+
+## 打包分发（Windows 安装包，双击即用）
+
+### 一键构建
+
+```powershell
+cd desktop
+npm install                 # 首次需要：安装 electron / electron-builder
+npm run build               # = 构建内置后端（PyInstaller）+ 打包 NSIS 安装包
+# 或分开执行：
+npm run build:backend       # 仅重建 build_backend/wb-backend/wb-backend.exe
+npm run dist                # 仅重新打安装包（复用已有内置后端）
+```
+
+- 构建后端需要 `.venv` 里安装 `pyinstaller`（`pip install pyinstaller`）；`tools/build_backend.js` 会自动查找 `.venv/Scripts/python.exe` 或 `WB_PYTHON` 指定的 Python。
+- 国内网络若下载 Electron 二进制慢，先设置镜像：`$env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"`、`$env:ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/"`。
+- 再次打包前若 `dist/win-unpacked` 已存在且被占用，先关闭正在运行的 `VisualCrawler.exe` 并删除（或改名）`dist/win-unpacked`，否则 electron-builder 清理旧目录可能失败。
+
+### 产物
+
+| 路径 | 说明 |
+| --- | --- |
+| `dist/VisualCrawler-Setup-1.0.0.exe` | Windows x64 安装包（NSIS，约 179MB，含 Electron 外壳 + PyInstaller 内置后端 + 源码/静态资源回退） |
+| `dist/win-unpacked/VisualCrawler.exe` | 免安装目录版，整个目录拷走即可运行（约 610MB） |
+| `build_backend/wb-backend/` | PyInstaller 输出的后端目录（`wb-backend.exe` + `_internal/`，含 Playwright 驱动与模板/静态资源） |
+
+- 安装包为**按用户安装**（默认装到 `%LOCALAPPDATA%\Programs\VisualCrawler`，可自选目录），安装时创建桌面快捷方式与开始菜单项「网店数据采集器」，卸载在 Windows「设置 → 应用」或安装目录的 `Uninstall VisualCrawler.exe`。
+- 应用图标来自 `desktop/build/icon.ico`（`buildResources` 目录，electron-builder 自动嵌入 exe 与卸载器）。
+
+### 运行时行为（和开发版的区别）
+
+- **内置后端优先**：打包版启动时按顺序尝试 `resources/backend/wb-backend.exe`（PyInstaller 自带 Python 运行时，用户机无需装 Python）→ `WB_PYTHON` / `resources/backend-src/.venv` → PATH 里的 `python` / `py -3` 运行 `resources/backend-src/run.py`（源码回退，需要本机 Python + requirements）。全部失败才弹窗报错，并把每次尝试写入 `backend.log`。
+- **端口探测**：默认 8000，若被其他程序（例如正在运行的开发版后端）占用会自动顺延 8001~8010；8000 上已是本应用且使用同一数据库的残留实例才会复用。
+- **数据目录**：打包版把可写数据放到 `%APPDATA%\VisualCrawlerDesktop\`（Chromium 用户数据/登录态缓存、`backend.log`、`data\app.db`、`data\tmp`、失败截图）；安装目录只读不写。可用环境变量 `WB_USER_DATA=D:\some\dir` 改到自定义位置（便携/测试）；若默认位置不可写，会自动回退到 `%TEMP%\VisualCrawlerDesktop` 并继续启动。
+- **浏览器依赖**：正式运行/调试仍由 Playwright 启动本机 Chrome 或 Edge（Win10/11 自带 Edge 即可），内置后端不自带浏览器内核。
+- 其余交互（多标签内嵌视图、选点、观看运行画面、弹窗收起视图等）与 `npm start` 开发版完全一致。
+
+### 已实测（本机构建）
+
+- `npm run build:backend` 构建成功，`wb-backend.exe` 独立启动后健康检查、模板接口、静态资源、打开编辑器会话、导航/读取 DOM、预览探针（匹配数正确）均通过。
+- `electron-builder --win nsis` 构建成功（`BUILD_EXIT=0`），产出 `VisualCrawler-Setup-1.0.0.exe`（179MB）；exe 内嵌 7 档尺寸的自定义图标资源。
+- `dist/win-unpacked/VisualCrawler.exe` 直接启动：自动拉起内置 `wb-backend.exe`（8000，数据库落在用户数据目录）、CDP 9223 就绪；经 CDP 驱动 UI 打开临时任务的编辑器，内嵌视图创建成功且控制台 0 报错；通过 API 正式运行一个 5 行列表提取任务成功并导出 CSV；关闭主窗口后 `wb-backend.exe` 随之退出、端口释放。
+- 安装包静默安装（`/S /D=<目录>`）成功，安装目录文件完整（约 609MB），从安装目录启动 `VisualCrawler.exe` 同样拉起内置后端并通过健康检查。
+- 说明：本机验证在受限会话里进行，打包版默认的 `%APPDATA%` 目录在该会话不可写，因此验证时用 `WB_USER_DATA` 指到工作区内目录；真实桌面双击运行时使用默认 `%APPDATA%\VisualCrawlerDesktop`（代码路径一致）。卸载器静默卸载的删除阶段在该会话也未完全执行，建议在一台普通 Windows 上再点一次安装/卸载确认快捷方式与卸载清理。
 
 ## 启动故障排查（npm start 立刻退出且无输出）
 
