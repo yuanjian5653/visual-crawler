@@ -1,5 +1,5 @@
 // 模板库
-import { api, el, ic, toast } from '../lib/ui.js?v=20261219d';
+import { api, el, ic, toast } from '../lib/ui.js?v=20261219e';
 
 export const fullscreen = false;
 
@@ -14,7 +14,7 @@ export async function render(app) {
   wrap.appendChild(el('div', { class: 'page-head' },
     el('div', null,
       el('h1', { class: 'page-title' }, '模板'),
-      el('div', { class: 'page-sub' }, '开箱即用的示例流程与平台骨架；使用后会创建一个任务，可在流程编辑器里继续修改'),
+      el('div', { class: 'page-sub' }, '开箱即用的完整流程模板：Books / 小米商城为可直接跑通的示例，京东 / 淘宝 / 拼多多需先登录保存会话；使用后会创建一个任务，可在流程编辑器里继续修改'),
     ),
   ));
 
@@ -27,7 +27,7 @@ export async function render(app) {
           el('div', { class: 'tpl-name' }, t.name),
           el('div', { class: 'tpl-platform' }, t.platform, el('span', { class: 'dotsep' }), t.node_count + ' 个步骤'),
         ),
-        t.skeleton ? el('span', { class: 'badge warn' }, '骨架') : el('span', { class: 'badge ok' }, '示例'),
+        t.skeleton ? el('span', { class: 'badge warn' }, '骨架') : el('span', { class: 'badge ok' }, '完整流程'),
       ),
       el('p', { class: 'tpl-desc' }, t.description || ''),
       el('div', { class: 'tpl-foot' },

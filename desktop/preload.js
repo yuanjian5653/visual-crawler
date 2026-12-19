@@ -27,6 +27,7 @@ const desktop = {
   onNav: (cb) => sub('wb:nav', cb),
   // ---- 多标签内嵌视图 ----
   tabs: () => ipcRenderer.invoke('wb:tabs-list'),
+  viewState: () => ipcRenderer.invoke('wb:view-state'),
   newTab: (url) => ipcRenderer.invoke('wb:tab-new', url || ''),
   activateTab: (id) => ipcRenderer.invoke('wb:tab-activate', id),
   closeTab: (id) => ipcRenderer.invoke('wb:tab-close', id),

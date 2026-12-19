@@ -38,6 +38,7 @@ let tabSeq = 0;
 let activeTabId = null;
 let viewVisible = false;
 let lastBounds = null;
+let attachedTabId = null;
 let pickKeyCapture = false;
 
 const KEY_ALIAS = { Up: 'ArrowUp', Down: 'ArrowDown', Left: 'ArrowLeft', Right: 'ArrowRight', Return: 'Enter', Esc: 'Escape' };
@@ -140,6 +141,7 @@ function applyBounds() {
 
 function detachAllViews() {
   if (!mainWin || mainWin.isDestroyed()) return;
+  attachedTabId = null;
   for (const t of tabs) {
     try { mainWin.contentView.removeChildView(t.view); } catch (e) { /* ignore */ }
   }
@@ -152,6 +154,7 @@ function showActiveView() {
   // 先全部移除再挂当前标签，保证原生视图始终在最上层
   detachAllViews();
   try { mainWin.contentView.addChildView(t.view); } catch (e) { /* ignore */ }
+  attachedTabId = t.id;
   applyBounds();
 }
 
@@ -300,6 +303,18 @@ function registerIpc() {
   });
 
   ipcMain.handle('wb:tabs-list', () => snapshotTabs());
+
+  // 诊断/测试：当前内嵌视图是否显示、占用的窗口区域与对应标签
+  ipcMain.handle('wb:view-state', () => {
+    const t = tabs.find((x) => x.id === attachedTabId) || null;
+    return {
+      visible: !!viewVisible,
+      bounds: lastBounds,
+      activeId: activeTabId || '',
+      activeKey: t ? t.key : '',
+      tabId: attachedTabId || '',
+    };
+  });
 
   ipcMain.handle('wb:tab-new', (_e, rawUrl) => {
     const t = createTab(typeof rawUrl === 'string' ? rawUrl : '', { activate: true });

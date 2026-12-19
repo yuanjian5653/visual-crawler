@@ -38,6 +38,14 @@ def _run_detail(run: dict) -> dict:
     resume_info = {"loops": loops or {}, "pages": int(ck.get("pages") or 0) if isinstance(ck, dict) else 0} if loops else {}
     run["resume_info"] = resume_info
     run["resumable"] = bool(resume_info) and run.get("status") in ("failed", "stopped")
+    # 桌面外壳「观看运行画面」：记录本次运行是否复用内嵌 Chromium 标签页（及标签 key），
+    # used=True 表示确实在内嵌页面里执行（前端可把该标签页画面显示到运行结果页旁）
+    att = run.get("attach") or {}
+    if isinstance(att, dict) and att.get("cdp_url"):
+        run["live"] = {"tab": str(att.get("tab") or ""), "used": bool(att.get("used"))}
+    else:
+        run["live"] = None
+    run.pop("attach", None)
     return run
 
 
@@ -59,6 +67,10 @@ async def api_create_run(task_id: int, payload: RunIn | None = None):
             "tab": (payload.attach_tab or "").strip(),
             "exclude": (payload.attach_exclude or "").strip(),
         }
+    if attach:
+        # 持久化接入信息：运行执行时确认 used；断点续跑也会尝试复用同一内嵌标签页
+        db.update_run(run["id"], attach=attach)
+        run["attach"] = attach
     await run_manager.submit(run["id"], attach=attach)
     return run
 

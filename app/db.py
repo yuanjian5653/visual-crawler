@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS runs (
   finished_at TEXT,
   error TEXT DEFAULT '',
   stats TEXT DEFAULT '{}',
-  checkpoint TEXT DEFAULT ''
+  checkpoint TEXT DEFAULT '',
+  attach TEXT DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS task_dedupe (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -115,6 +116,8 @@ def init_db() -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
         if "checkpoint" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN checkpoint TEXT DEFAULT ''")
+        if "attach" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN attach TEXT DEFAULT '{}'")
 
 
 def _json_loads(s: str | None, default):
@@ -240,6 +243,8 @@ def _run_row(row: sqlite3.Row) -> dict:
     for k in ("flow_snapshot", "settings_snapshot", "stats"):
         if k in d:
             d[k] = _json_loads(d[k], {} if k != "flow_snapshot" else {"version": 1, "flow": []})
+    if "attach" in d:
+        d["attach"] = _json_loads(d.get("attach"), {}) or {}
     return d
 
 
@@ -256,7 +261,7 @@ def create_run(task_id: int, flow: dict, settings: dict) -> dict:
     return get_run(rid)
 
 
-_RUN_FIELDS = {"status", "started_at", "finished_at", "error", "stats", "checkpoint"}
+_RUN_FIELDS = {"status", "started_at", "finished_at", "error", "stats", "checkpoint", "attach"}
 
 
 def update_run(run_id: int, **fields) -> None:
@@ -264,7 +269,7 @@ def update_run(run_id: int, **fields) -> None:
     for k, v in fields.items():
         if k not in _RUN_FIELDS:
             continue
-        if k == "stats" and not isinstance(v, str):
+        if k in ("stats", "attach") and not isinstance(v, str):
             v = json.dumps(v, ensure_ascii=False)
         sets.append(f"{k}=?")
         vals.append(v)

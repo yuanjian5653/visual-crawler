@@ -721,6 +721,69 @@ tr.task-row:focus-visible { outline: 2px solid var(--pine); outline-offset: -2px
 .run-actions { flex-wrap: wrap; }
 .run-actions .export-group a .ic { font-size: 13px; margin-right: 4px; }
 
+/* 桌面模式：运行结果页右侧「观看运行画面」 */
+.run-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr) minmax(360px, 420px); }
+.run-main { min-width: 0; }
+.run-watch {
+  position: sticky; top: 14px; min-width: 0;
+  background: var(--mon); border: 1px solid #22322A; border-radius: var(--radius); overflow: hidden;
+  box-shadow: 0 1px 2px rgba(12, 19, 16, .2), 0 18px 36px -24px rgba(12, 19, 16, .6);
+}
+.run-watch.hidden { display: none; }
+.rw-head {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px 8px 12px;
+  background: #0A100D; border-bottom: 1px solid var(--mon-line);
+}
+.rw-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #55705F; }
+.run-watch:has(.rw-state.live) .rw-dot {
+  background: #FF7C5C; box-shadow: 0 0 0 3px rgba(255, 124, 92, .18);
+  animation: dot-pulse 1.5s ease-in-out infinite;
+}
+.rw-title {
+  flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: #E6EFE9; letter-spacing: .02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rw-state {
+  flex: none; font-size: 10px; font-weight: 600; letter-spacing: .04em; padding: 2px 7px; border-radius: 999px;
+  background: #1A2620; color: #9BB0A3; border: 1px solid #26352E;
+}
+.rw-state.live { color: #FFC4B3; background: rgba(200, 67, 31, .18); border-color: rgba(255, 124, 92, .32); }
+.rw-close {
+  flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 7px; background: transparent; color: #8FA397; font-size: 13px; padding: 0;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.rw-close:hover { background: #1A2620; border-color: var(--mon-line); color: #F2F6F3; }
+.rw-close.hidden { display: none; }
+.rw-url {
+  display: block; padding: 5px 12px; font-family: var(--mono); font-size: 10.5px; color: #7E9588;
+  background: #0A100D; border-bottom: 1px solid var(--mon-line);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rw-url:empty { display: none; }
+.run-watch-stage {
+  position: relative; height: min(64vh, 620px); min-height: 360px; margin: 8px; border-radius: 9px;
+  background-color: #0F1713; overflow: hidden;
+  background-image: linear-gradient(rgba(255, 255, 255, .025) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, .025) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.rw-hint {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  padding: 18px; text-align: center; color: #9FB3A7; font-size: 12px; line-height: 1.7;
+}
+.rw-hint.hidden { display: none; }
+.watch-toggle .ic { font-size: 13px; }
+.watch-toggle[disabled] { opacity: .45; cursor: not-allowed; }
+@media (max-width: 1120px) {
+  .run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr) 340px; }
+}
+@media (max-width: 960px) {
+  .run-page.with-watch .run-layout { grid-template-columns: minmax(0, 1fr); }
+  .run-watch { position: static; order: -1; }
+  .run-watch-stage { height: 360px; min-height: 260px; }
+}
+
 /* 运行中：最新动态条 */
 .run-livebar {
   display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 12px;

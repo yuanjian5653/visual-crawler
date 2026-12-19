@@ -1,17 +1,399 @@
 {
-  "key": "pdd",
-  "name": "拼多多 · 骨架（待选点）",
-  "platform": "pinduoduo.com",
-  "description": "平台骨架：打开拼多多首页 + 登录节点 + 等待。后续用「自动识别」或「选点」补充搜索/列表/详情/评论步骤；登录：调试运行到登录节点，在弹出的画面中手动登录后点【已完成登录】。",
-  "available": true,
-  "skeleton": true,
-  "flow": {
-    "version": 1,
-    "flow": [
-      {"id": "n_open", "type": "open", "title": "打开拼多多首页", "url": "https://www.pinduoduo.com/", "wait_until": "domcontentloaded", "timeout_ms": 25000, "wait_after_ms": 1000},
-      {"id": "n_login", "type": "login", "title": "登录（手动登录并保存会话）", "timeout_ms": 300000},
-      {"id": "n_wait", "type": "wait", "title": "等待页面稳定", "mode": "delay", "ms": 1000}
+ "key": "pdd",
+ "name": "拼多多 · 搜索→详情+评价（手机·移动版）",
+ "platform": "yangkeduo.com",
+ "description": "完整流程（移动版 H5）：打开拼多多移动版首页 → 登录（需验证码/扫码，先调试登录并保存会话）→ 打开搜索结果页（默认关键词「手机」，改 URL 里的 search_key= 可换词）→ 循环首屏商品（默认最多 20 个，max_loops 改 0 处理首屏全部）：提取名称/价格/链接/主图/店铺/销量到主表 → 点击商品打开详情页：提取详情名称/价格/主图/店铺，滚动加载后提取热门评价子表 → 返回列表。拼多多移动版列表为无限瀑布流，模板默认处理首屏加载出的商品；需要更多时可在列表循环前加「滚动到页面底部」并开启跨运行去重（settings.dedup.across_runs）。选择器如遇改版，可选中节点用「选取」重新点选。",
+ "available": true,
+ "skeleton": false,
+ "flow": {
+  "version": 1,
+  "flow": [
+   {
+    "id": "pdd_open_home",
+    "type": "open",
+    "title": "打开拼多多移动版首页",
+    "url": "https://mobile.yangkeduo.com/",
+    "wait_until": "domcontentloaded",
+    "timeout_ms": 30000,
+    "wait_after_ms": 1800
+   },
+   {
+    "id": "pdd_login",
+    "type": "login",
+    "title": "登录（手机号验证码/扫码登录并保存会话）",
+    "timeout_ms": 300000
+   },
+   {
+    "id": "pdd_open_search",
+    "type": "open",
+    "title": "打开搜索结果页（改关键词：替换 URL 里的 search_key=，手机=%E6%89%8B%E6%9C%BA）",
+    "url": "https://mobile.yangkeduo.com/search_result.html?search_key=%E6%89%8B%E6%9C%BA",
+    "wait_until": "domcontentloaded",
+    "timeout_ms": 30000,
+    "wait_after_ms": 2200
+   },
+   {
+    "id": "pdd_wait_list",
+    "type": "wait",
+    "title": "等待搜索结果列表加载",
+    "mode": "element",
+    "target": {
+     "selector_type": "css",
+     "selector": ".goods-item, [class*=\"goods-item\"]",
+     "nth": 0,
+     "within": "page"
+    },
+    "timeout_ms": 20000
+   },
+   {
+    "id": "pdd_prod_loop",
+    "type": "loop_list",
+    "title": "循环首屏商品（移动版为瀑布流：默认最多处理前 20 个，改 max_loops=0 处理首屏全部）",
+    "items": {
+     "selector_type": "css",
+     "selector": ".goods-item, [class*=\"goods-item\"]",
+     "nth": 0,
+     "within": "page"
+    },
+    "max_loops": 20,
+    "wait_ms": 15000,
+    "children": [
+     {
+      "id": "pdd_ext_list",
+      "type": "extract",
+      "title": "提取列表字段（主表）",
+      "table": "main",
+      "fields": [
+       {
+        "key": "name",
+        "name": "商品名称",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".goods-name, [class*=\"goodsName\"], [class*=\"goods-name\"]",
+         "nth": 0,
+         "within": "loop_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "price",
+        "name": "价格",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".goods-price, [class*=\"goodsPrice\"], [class*=\"goods-price\"]",
+         "nth": 0,
+         "within": "loop_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "link",
+        "name": "商品链接",
+        "mode": "href",
+        "target": {
+         "selector_type": "css",
+         "selector": "a[href*=\"goods.html\"], a",
+         "nth": 0,
+         "within": "loop_item"
+        }
+       },
+       {
+        "key": "image",
+        "name": "主图",
+        "mode": "attr",
+        "attr": "src",
+        "target": {
+         "selector_type": "css",
+         "selector": "img",
+         "nth": 0,
+         "within": "loop_item"
+        }
+       },
+       {
+        "key": "shop",
+        "name": "店铺",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".mall-name, [class*=\"mallName\"], [class*=\"mall-name\"]",
+         "nth": 0,
+         "within": "loop_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "sales",
+        "name": "销量",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".sales-tip, [class*=\"salesTip\"], [class*=\"sales\"]",
+         "nth": 0,
+         "within": "loop_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "pdd_click_prod",
+      "type": "click",
+      "title": "点击商品 → 打开详情页",
+      "target": {
+       "selector_type": "css",
+       "selector": "a[href*=\"goods.html\"], a",
+       "nth": 0,
+       "within": "loop_item"
+      },
+      "popup_wait_ms": 5000
+     },
+     {
+      "id": "pdd_wait_detail",
+      "type": "wait",
+      "title": "等待详情页加载",
+      "mode": "element",
+      "target": {
+       "selector_type": "css",
+       "selector": "[class*=\"goodsName\"], .goods-name, [class*=\"goods-title\"]",
+       "nth": 0,
+       "within": "page"
+      },
+      "timeout_ms": 18000
+     },
+     {
+      "id": "pdd_ext_detail",
+      "type": "extract",
+      "title": "提取详情字段（合并到主表行）",
+      "table": "main",
+      "fields": [
+       {
+        "key": "detail_name",
+        "name": "详情名称",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": "[class*=\"goodsName\"], .goods-name, [class*=\"goods-title\"]",
+         "nth": 0,
+         "within": "page"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "detail_price",
+        "name": "详情价格",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": "[class*=\"groupPrice\"], [class*=\"goods-price\"], .goods-price",
+         "nth": 0,
+         "within": "page"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "detail_image",
+        "name": "详情主图",
+        "mode": "attr",
+        "attr": "src",
+        "target": {
+         "selector_type": "css",
+         "selector": "img[src*=\"pddpic\"], [class*=\"goods-img\"] img, .goods-img img",
+         "nth": 0,
+         "within": "page"
+        }
+       },
+       {
+        "key": "detail_shop",
+        "name": "详情店铺",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": "[class*=\"mall-name\"], [class*=\"mallName\"], .mall-name",
+         "nth": 0,
+         "within": "page"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "pdd_scroll_reviews",
+      "type": "scroll",
+      "title": "向下滚动加载评价区",
+      "scope": "page",
+      "mode": "screen",
+      "interval_ms": 400,
+      "times": 4
+     },
+     {
+      "id": "pdd_wait_reviews",
+      "type": "wait",
+      "title": "等待评价加载（可选，最多 6s）",
+      "mode": "element",
+      "target": {
+       "selector_type": "css",
+       "selector": "[class*=\"comment-item\"], .comment-item",
+       "nth": 0,
+       "within": "page"
+      },
+      "timeout_ms": 6000,
+      "optional": true
+     },
+     {
+      "id": "pdd_ext_reviews",
+      "type": "extract",
+      "title": "提取热门评价（子表，前 5 条）",
+      "table": "reviews",
+      "repeat": {
+       "selector_type": "css",
+       "selector": "[class*=\"comment-item\"], .comment-item",
+       "nth": 0,
+       "within": "page",
+       "max_items": 5
+      },
+      "fields": [
+       {
+        "key": "reviewer",
+        "name": "评价人",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".user-name, [class*=\"userName\"]",
+         "nth": 0,
+         "within": "repeat_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "review_date",
+        "name": "日期",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".comment-time, [class*=\"commentTime\"]",
+         "nth": 0,
+         "within": "repeat_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       },
+       {
+        "key": "content",
+        "name": "评价内容",
+        "mode": "text",
+        "target": {
+         "selector_type": "css",
+         "selector": ".comment-content, [class*=\"commentContent\"]",
+         "nth": 0,
+         "within": "repeat_item"
+        },
+        "format": [
+         {
+          "op": "collapse_space"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "pdd_gap_detail",
+      "type": "wait",
+      "title": "详情提取后停顿（防风控）",
+      "mode": "delay",
+      "ms": 800
+     },
+     {
+      "id": "pdd_back_detail",
+      "type": "back",
+      "title": "返回搜索列表"
+     },
+     {
+      "id": "pdd_gap_back",
+      "type": "wait",
+      "title": "返回列表后稍作停顿",
+      "mode": "delay",
+      "ms": 600
+     }
     ]
+   }
+  ]
+ },
+ "settings": {
+  "headless": true,
+  "default_timeout_ms": 15000,
+  "action_delay_ms": 900,
+  "action_delay_jitter_ms": 600,
+  "retry_times": 1,
+  "retry_delay_ms": 2000,
+  "subtables": {
+   "reviews": {
+    "name": "热门评价",
+    "columns": [
+     {
+      "key": "reviewer",
+      "name": "评价人"
+     },
+     {
+      "key": "review_date",
+      "name": "日期"
+     },
+     {
+      "key": "content",
+      "name": "评价内容"
+     }
+    ]
+   }
   },
-  "settings": {"headless": true, "default_timeout_ms": 15000, "action_delay_ms": 500, "subtables": {}, "dedup": {"main": []}}
+  "dedup": {
+   "main": [
+    "link"
+   ],
+   "across_runs": false
+  },
+  "common_fields": [
+   "name",
+   "price",
+   "link",
+   "image",
+   "shop",
+   "sales"
+  ]
+ }
 }

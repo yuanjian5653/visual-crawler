@@ -25,6 +25,7 @@ npm start          # 等价于 node launch.js
 | 多标签页 | 预览区顶部有页签栏：`+` 新建、点页签切换、`×` 关闭；页面内 `target=_blank` / `window.open` 自动开新标签；切换标签后选点/预览/调试自动跟随当前标签（即使多个标签是同一个 URL） |
 | 选点 + 键盘导航 | 页内悬停高亮 + 点击选取；页面持焦时 `↑父级 ↓子级 ←→兄弟 Enter 确认 Esc 取消` 直接在真实页面上生效，高亮框与底部提示同步移动 |
 | 正式运行复用内嵌页面 | 编辑器工具栏「运行」或任务列表「运行」会在内嵌浏览器里新建一个标签页执行整个流程（日志写“复用桌面内嵌页面运行任务”），运行结果页仍可正常查看数据/日志/截图 |
+| 观看运行画面 | 运行结果页右上角「观看运行画面」：桌面模式运行中自动在右侧展开内嵌标签页的实时画面（左侧数据/日志同步刷新），可收起/再展开；跑完后画面保留最终页面；运行标签被关闭时自动收起并置灰提示；断点续跑会沿用同一标签页并重新观看 |
 | 登录态保存与复用 | 调试「登录」节点 → 在内嵌页面里完成登录 → 点「已完成登录」，把当前浏览器上下文 cookies/存储写入任务登录会话；之后 Web 模式（独立浏览器）与桌面内嵌模式的正式运行都携带该登录态 |
 
 ## 架构
@@ -47,8 +48,8 @@ Electron 主窗口（加载现有编辑器 web UI）
 
 关键改动：
 
-- `desktop/main.js`：启动/复用后端；主窗口加载 UI 并写入 `window.__wbShell` 标记（后端据此排除 UI 页面）；多标签管理（`createTab / activateTab / closeTab`）、bounds 只作用于激活标签、popup 开新标签、`wb:tabs` / `wb:nav` 事件广播；选点模式下用 `before-input-event` 截获方向键 / Enter / Esc 发给 UI；整页刷新时自动收起原生视图。
-- `desktop/preload.js`：`contextBridge` 暴露 `wbDesktop`：`ensureView / setBounds / showView / hideView / goto / back / reload / onNav` + 多标签 `tabs / newTab / activateTab / closeTab / onTabs` + `setPickKeys / onPickKey`。
+- `desktop/main.js`：启动/复用后端；主窗口加载 UI 并写入 `window.__wbShell` 标记（后端据此排除 UI 页面）；多标签管理（`createTab / activateTab / closeTab`）、bounds 只作用于激活标签、popup 开新标签、`wb:tabs` / `wb:nav` 事件广播；选点模式下用 `before-input-event` 截获方向键 / Enter / Esc 发给 UI；整页刷新时自动收起原生视图。新增 `wb:view-state`（当前是否显示内嵌视图、占用区域、接入标签）用于诊断与测试；跟踪 `attachedTabId`。
+- `desktop/preload.js`：`contextBridge` 暴露 `wbDesktop`：`ensureView / setBounds / showView / hideView / goto / back / reload / onNav` + 多标签 `tabs / newTab / activateTab / closeTab / onTabs` + `setPickKeys / onPickKey` + `viewState`。
 - `desktop/launch.js`：清理 `ELECTRON_RUN_AS_NODE`，首次启动异常退出自动带 `--no-sandbox --disable-gpu` 重试（见文末排查）。
 - `web/components/desktop_preview.js`：桌面模式的预览适配器，替代 `Screencast` 画布；同步预览区矩形到原生视图、连接编辑器 WebSocket 接收日志/调试/导航事件。
 - `web/views/editor.js`：检测 `window.wbDesktop.enabled` 后走桌面分支；新增页签栏（`renderTabs / onDesktopTabs / reattachActiveTab`）与 `inpage_key / inpage_hover` 事件；`handlePickKey` 统一处理键盘导航（UI 文档按键与页面回传事件会去重）；「运行」与 `tasks.js` 的运行按钮在桌面模式下先新建标签页再把 `attach_cdp / attach_exclude / attach_tab` 传给运行接口。
@@ -60,7 +61,8 @@ Electron 主窗口（加载现有编辑器 web UI）
   - `save_login()` / `_read_storage_state()`：优先 `context.storage_state()`，CDP 接入下读取异常/为空时回退 `Storage.getCookies` 并规范化；摘要优先展示当前页面域名的 cookie；
   - `RunManager.submit(run_id, attach=...)`：正式运行可复用内嵌标签页，`start_attached` 失败时自动回退独立浏览器并写一条 warn 日志。
 - `app/api_editor.py`：`/api/editor/open` 支持 `attach_tab`；新增 `POST /api/editor/{sid}/attach_tab`。
-- `app/api_runs.py`：`POST /api/tasks/{id}/runs` 可选 body `{attach_cdp, attach_tab, attach_exclude}`。
+- `app/api_runs.py` / `app/db.py`：`runs` 新增 `attach` 列（运行接入信息持久化，旧库自动迁移）；`POST /api/tasks/{id}/runs` 可选 body `{attach_cdp, attach_tab, attach_exclude}`；运行详情返回 `live = {tab, used}` 供结果页定位内嵌标签页。
+- `web/views/run.js` / `web/style.css`：运行结果页新增右侧「观看运行画面」面板——轮询发现 `run.live.used` 后自动展开（用户手动收起后不自动再开），用 `getBoundingClientRect()` 把 `.run-watch-stage` 的位置同步为 `WebContentsView` 的 bounds（滚动/缩放/尺寸变化时重同步，面板 `position: sticky` 吸顶），`onTabs` 跟踪标签标题/URL 与关闭状态；点 ×/按钮收起、离开页面时销毁并 `hideView()`。Web 模式下不渲染面板与按钮。
 - `app/browser/pick_inpage.js`：悬停元素变化时上报 `hover`；`onKey` 把方向键/Enter 作为 `key` 事件上报（Esc 仍直接取消）；`focus(selector)` 支持键盘导航后把高亮框移到新元素，并让滚动时保持跟踪该元素；`send()` 优先 `window.__wbPickEvent`（原有有头模式），否则走 console 前缀（桌面接入模式）。
 - `web/style.css`：新增 `.dtabs / .dtab / .dtab-spin / .dtab-x / .dtab-add` 页签栏样式（暗色监视器风格，加载中显示旋转小点）。
 
@@ -71,16 +73,18 @@ Electron 主窗口（加载现有编辑器 web UI）
 - 选点与键盘导航（桌面模式）：选点模式下鼠标悬停页内元素 → 底部提示更新为元素描述 + 相似元素数；`ArrowUp` 选中父级 `div.page-header.action`、`→` 移到兄弟 `form.form-horizontal`，页内高亮框坐标/高度与提示同步变化；`Enter` 弹出操作菜单（提取数据/点击/循环/取消）；`Esc` 退出选点并清除页内高亮层；定向「选取」悬停后按 `Enter` 自动回填选择器（如 `div.item:nth-of-type(2) > span.price`）并立即预览高亮。
 - 正式运行复用内嵌页面（编辑器「运行」与任务列表「立即运行任务」两个入口）：新建标签页并把运行挂到该标签页，日志出现“复用桌面内嵌页面运行任务”、无回退警告；数据 3 行（商品一/二/三 + 价格）与页面一致，运行结束后该标签停留在页面最终地址。
 - 登录态（本地测试站）：调试「登录」节点弹出登录提示 → 在内嵌页面点击登录（服务端 Set-Cookie `sid=abc123`）→「已完成登录」保存成功（会话摘要带 cookie）；随后 Web 模式独立无头运行得到 `who=abc123`（证明 storage_state 恢复生效），桌面内嵌模式运行同样得到 `who=abc123` 且日志含“使用已保存的登录会话”。
+- 观看运行画面（本地测试站 + Playwright 经 CDP 9223 驱动）：编辑器「运行」与任务列表「运行」两个入口均进入内嵌运行（`live.used=True`、`live.tab` 指向新建标签）；运行结果页自动显示 `.run-watch`，状态「运行中」，`viewState.visible=True` 且 bounds 落在 `.run-watch-stage` 矩形内（左侧 876px / 右侧 420px 两栏）；运行结束后状态变「已结束」，6 行数据正确、画面保留最终页面；点「收起画面」→ 视图隐藏、面板隐藏、按钮变「观看运行画面」；再点 → 视图重新显示且 activeKey 与 `live.tab` 一致；关闭运行所用标签 → 提示“运行所用的标签页已关闭，已收起运行画面”，画面自动收起、按钮置灰；离开运行页 → 视图隐藏；页面滚动时视图 bounds 跟随面板（8px 内边距）。断点续跑：中途停止（3 行）后点「继续运行」→ 复用同一 `live.tab`（标签 key 不变），页面 reload 后自动重新展开观看面板，续跑成功得到连续 6 行且无重复。Web 模式运行（`live=None`）在独立 Chrome 打开结果页：无 `wbDesktop`、无观看面板/按钮、单栏布局、控制台 0 报错。
 - 兼容回归：纯 Web 模式（非 Electron）编辑器仍用投屏画布（1280×800 正常出帧）、页签栏隐藏、选点/取消正常、控制台 0 错误；后端 Web 模式会话打开/预览（total=3）/选点模式/键盘导航/关闭均正常；`tests/offline_check.py` 116 项通过。
 
 ## 当前限制与后续
 
-- 页签栏只在编辑器页内显示；任务列表/运行结果页没有全局标签栏（运行结果页按设计不显示浏览器画面）。
+- 页签栏只在编辑器页内显示；任务列表/运行结果页没有全局标签栏。运行结果页默认仍是数据视图，仅在桌面模式且 `live.used=True` 时可按「观看运行画面」在右侧显示本次运行所用标签页的画面。
 - 页面里的 `window.open` / 弹窗级联统一在桌面外壳内开新标签（不做独立弹窗窗口）；`target=_blank` 打开的标签不会自动继承 opener 的脚本关系。
 - 桌面模式选点用鼠标或键盘（↑↓←→/Enter/Esc）操作；输入框类元素在选点模式下仍推荐切回浏览模式填写。键盘导航的“当前元素”起点是页面里最后悬停的元素（悬停后才可用方向键移动）。
 - 视图尺寸等于编辑器中预览区域大小（约 814×455），不是固定的 1280×800；依赖视口的站点行为可能略有差异。可在后续加缩放策略。
 - 选点操作菜单位于右侧属性栏固定位置；原生视图永远盖在 DOM 之上，无法像普通弹窗那样在页面内浮层显示。
-- 正式运行复用内嵌页面时，运行会在新建的标签页里进行并保持可见；运行期间切到别的标签页不会中断本次运行。
+- 正式运行复用内嵌页面时，运行会在新建的标签页里进行；运行期间切到别的标签页不会中断本次运行。切换到别的标签页时结果页的观看面板会继续显示运行标签页（前端会自动把它切回激活标签），也可能出现面板显示的是其他标签页的短暂瞬间。
+- 观看画面时原生视图永远盖在右侧面板上方，因此只能看到内嵌页面本身；面板的标题/URL/状态来自标签事件同步。UI 页截图（如 Playwright `page.screenshot`）不会包含原生视图内容，属正常现象。
 - Electron 内嵌页面使用独立的持久化分区（`desktop/.user-data`），在桌面模式里登录过的站点下次启动仍保持登录。
 - 未做打包（electron-builder）；当前通过 `npm start` 运行原型。
 - Electron 版本：`^43.3.0`（本机已安装 `desktop/node_modules/electron/dist` 并配置 `path.txt`，可直接启动）。

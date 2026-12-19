@@ -1,6 +1,6 @@
 // 运行结果页：以数据为中心（数据结构模型 + 明细表），附日志与失败截图；不再展示浏览器画面
-import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219d';
-import { DataModelView } from '../components/data_model.js?v=20261219d';
+import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219e';
+import { DataModelView } from '../components/data_model.js?v=20261219e';
 
 export const fullscreen = false;
 
@@ -24,6 +24,23 @@ export async function render(app, { runId }) {
   let statsSig = '';
   let shotsSig = '';
   let lastDataRefresh = 0;
+
+  // 桌面外壳：在运行结果页右侧观看本次运行所用内嵌标签页的画面（Web 模式下自动隐藏）
+  const desk = (typeof window !== 'undefined' && window.wbDesktop && window.wbDesktop.enabled) ? window.wbDesktop : null;
+  let watchOn = false;
+  let watchPref = null;        // 用户手动开关偏好（null=自动：运行中默认观看）
+  let watchAutoTried = false;
+  let watchTabKey = '';
+  let watchTabId = '';
+  let watchTabTitle = '';
+  let watchTabUrl = '';
+  let watchTabGone = false;
+  let watchViewShown = false;
+  let watchToken = 0;
+  let watchRaf = 0;
+  let watchRo = null;
+  let watchUnsubTabs = null;
+  let watchPane = null, watchStage = null, watchTitleEl = null, watchUrlEl = null, watchStateEl = null, watchHintEl = null, watchCloseBtn = null;
 
   const page = el('div', { class: 'run-page' });
   app.appendChild(page);
@@ -65,16 +82,31 @@ export async function render(app, { runId }) {
     panelBody,
   );
 
+  const mainCol = el('div', { class: 'run-main' }, liveBar, statsHost, board);
+  const layout = el('div', { class: 'run-layout' }, mainCol);
+  if (desk) {
+    watchTitleEl = el('span', { class: 'rw-title' }, '运行画面');
+    watchUrlEl = el('span', { class: 'rw-url' }, '');
+    watchStateEl = el('span', { class: 'rw-state' }, '');
+    watchCloseBtn = el('button', { type: 'button', class: 'rw-close', title: '收起运行画面', 'aria-label': '收起运行画面', onclick: () => setWatch(false, true) }, ic('x'));
+    watchHintEl = el('div', { class: 'rw-hint' }, '');
+    watchStage = el('div', { class: 'run-watch-stage' }, watchHintEl);
+    watchPane = el('aside', { class: 'run-watch hidden', 'aria-label': '运行画面' },
+      el('div', { class: 'rw-head' }, el('span', { class: 'rw-dot' }), watchTitleEl, watchStateEl, watchCloseBtn),
+      watchUrlEl,
+      watchStage,
+    );
+    layout.appendChild(watchPane);
+  }
   page.appendChild(headHost);
-  page.appendChild(liveBar);
-  page.appendChild(statsHost);
-  page.appendChild(board);
+  page.appendChild(layout);
 
   syncTabs();
   renderHead(true);
   renderStats(true);
   renderPanel();
   updateLiveBar();
+  if (desk) initWatch();
   await poll();
   if (!destroyed && isLive()) timer = setInterval(poll, 900);
 
@@ -83,6 +115,7 @@ export async function render(app, { runId }) {
       destroyed = true;
       if (timer) clearInterval(timer);
       if (modelView) { modelView.destroy(); modelView = null; }
+      destroyWatch();
     },
   };
 
@@ -118,7 +151,9 @@ export async function render(app, { runId }) {
 
   // ---------------- 顶部标题区 ----------------
   function renderHead(force = false) {
-    const sig = [run.id, run.status, run.error || '', run.finished_at || '', run.started_at || '', run.task_name || '', run.task_exists].join('|');
+    const canWatch = !!desk && !!watchTabKey && !watchTabGone;
+    const sig = [run.id, run.status, run.error || '', run.finished_at || '', run.started_at || '', run.task_name || '', run.task_exists,
+      watchOn ? 1 : 0, canWatch ? 1 : 0, watchTabTitle].join('|');
     if (!force && sig === headSig) return;
     headSig = sig;
     headHost.innerHTML = '';
@@ -139,6 +174,11 @@ export async function render(app, { runId }) {
       ),
     );
     const actions = el('div', { class: 'row run-actions' },
+      desk ? el('button', {
+        class: 'btn small watch-toggle' + (watchOn ? ' primary' : ''), type: 'button', onclick: toggleWatch,
+        disabled: !canWatch, 'aria-pressed': watchOn ? 'true' : 'false',
+        title: canWatch ? (watchOn ? '收起内嵌运行画面' : '在右侧显示本次运行所用内嵌标签页的画面') : '本次运行没有可观看的内嵌标签页（使用了独立浏览器，或标签页已关闭）',
+      }, ic('monitor'), watchOn ? '收起画面' : '观看运行画面') : null,
       running ? el('button', { class: 'btn small danger', onclick: stopRun, type: 'button' }, ic('stop'), '停止') : null,
       (!isLive() && run.resumable) ? el('button', { class: 'btn small primary', onclick: resumeRun, type: 'button', title: '从上次中断处继续（跳过已完成的循环项 / 已翻过的页，数据接续到本次运行）' }, ic('play'), '继续运行') : null,
       run.task_exists === false ? null : el('a', { class: 'btn small', href: '#/editor/' + run.task_id }, ic('edit'), '编辑流程'),
@@ -314,6 +354,211 @@ export async function render(app, { runId }) {
 
   function shotsSigOf(shots) { return (shots || []).map(s => s.id).join(','); }
 
+  // ---------------- 桌面模式：观看运行画面 ----------------
+  function initWatch() {
+    try { watchUnsubTabs = desk.onTabs(onTabsSnap); } catch (e) { watchUnsubTabs = null; }
+    window.addEventListener('scroll', onWatchViewportChange, true);
+    window.addEventListener('resize', onWatchViewportChange);
+    if (typeof ResizeObserver !== 'undefined' && watchStage) {
+      watchRo = new ResizeObserver(() => scheduleWatchBounds());
+      watchRo.observe(watchStage);
+    }
+    desk.tabs().then(onTabsSnap).catch(() => {});
+    updateWatchFromRun();
+  }
+
+  function destroyWatch() {
+    if (watchRaf) { cancelAnimationFrame(watchRaf); watchRaf = 0; }
+    window.removeEventListener('scroll', onWatchViewportChange, true);
+    window.removeEventListener('resize', onWatchViewportChange);
+    if (watchRo) { try { watchRo.disconnect(); } catch (e) { /* ignore */ } watchRo = null; }
+    if (watchUnsubTabs) { try { watchUnsubTabs(); } catch (e) { /* ignore */ } watchUnsubTabs = null; }
+    watchToken++;
+    if (desk && watchViewShown) {
+      watchViewShown = false;
+      try { desk.hideView(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function onWatchViewportChange() { scheduleWatchBounds(); }
+
+  function onTabsSnap(snap) {
+    if (destroyed || !snap) return;
+    if (!watchTabKey) return;
+    const hit = ((snap.tabs) || []).find((t) => t.key === watchTabKey);
+    if (hit) {
+      const changed = watchTabGone || watchTabTitle !== (hit.title || '') || watchTabUrl !== (hit.url || '') || watchTabId !== hit.id;
+      watchTabGone = false;
+      watchTabId = hit.id;
+      watchTabTitle = hit.title || '';
+      watchTabUrl = hit.url || '';
+      if (changed) { updateWatchChrome(); renderHead(true); }
+      if (watchOn) {
+        if (snap.activeId && snap.activeId !== hit.id) desk.activateTab(hit.id).catch(() => {});
+        scheduleWatchBounds();
+      }
+      return;
+    }
+    const wasGone = watchTabGone;
+    watchTabGone = true;
+    watchTabId = '';
+    if (watchOn || watchViewShown) {
+      watchViewShown = false;
+      try { desk.hideView(); } catch (e) { /* ignore */ }
+      if (watchOn) toast('运行所用的标签页已关闭，已收起运行画面', 'err', 3200);
+    }
+    watchOn = false;
+    watchToken++;
+    updateWatchChrome();
+    if (!wasGone) renderHead(true);
+  }
+
+  function updateWatchFromRun() {
+    if (!desk) return;
+    const live = run.live || null;
+    if (!live || !live.used || !live.tab) {
+      if (watchTabKey) {
+        watchTabKey = ''; watchTabId = ''; watchTabGone = false; watchTabTitle = ''; watchTabUrl = '';
+        watchOn = false; watchToken++;
+        watchHideView();
+        updateWatchChrome();
+        renderHead(true);
+      }
+      return;
+    }
+    if (watchTabKey !== live.tab) {
+      watchTabKey = live.tab;
+      watchTabId = ''; watchTabGone = false; watchTabTitle = ''; watchTabUrl = '';
+      desk.tabs().then(onTabsSnap).catch(() => {});
+      if (watchPref === null && !watchAutoTried && isLive()) {
+        watchAutoTried = true;
+        watchOn = true;
+        requestAnimationFrame(() => scheduleWatchBounds());
+      }
+      updateWatchChrome();
+      renderHead(true);
+      return;
+    }
+    if (watchPref === null && !watchAutoTried && !watchTabGone && isLive()) {
+      watchAutoTried = true;
+      watchOn = true;
+      requestAnimationFrame(() => scheduleWatchBounds());
+    }
+    updateWatchChrome();
+  }
+
+  function updateWatchChrome() {
+    if (!desk || !watchPane) return;
+    page.classList.toggle('with-watch', watchOn);
+    watchPane.classList.toggle('hidden', !watchOn);
+    const gone = watchTabGone;
+    const title = gone ? '标签页已关闭' : (watchTabTitle || '内嵌浏览器 · 运行画面');
+    if (watchTitleEl) { watchTitleEl.textContent = title; watchTitleEl.title = title; }
+    if (watchUrlEl) {
+      watchUrlEl.textContent = gone ? '运行所用标签页已被关闭，重新运行任务后可继续观看' : (watchTabUrl || '');
+      watchUrlEl.title = watchTabUrl || '';
+    }
+    const st = run.status;
+    const label = st === 'running' ? '运行中' : st === 'queued' ? '排队中' : st === 'stopped' ? '已停止' : st === 'failed' ? '运行失败' : '已结束';
+    if (watchStateEl) {
+      watchStateEl.textContent = label;
+      watchStateEl.className = 'rw-state' + ((st === 'running' || st === 'queued') ? ' live' : '');
+    }
+    if (!watchOn) return;
+    if (gone) showWatchHint('运行所用的标签页已关闭，无法继续查看画面（可重新运行任务）', true);
+    else if (!watchTabKey) showWatchHint('本次运行未使用内嵌浏览器（独立浏览器无窗口画面）', true);
+    else if (!watchViewShown) showWatchHint('正在载入内嵌运行画面…', true);
+    else showWatchHint('', false);
+  }
+
+  function showWatchHint(text, show) {
+    if (!watchHintEl) return;
+    watchHintEl.textContent = text || '';
+    watchHintEl.classList.toggle('hidden', !show);
+  }
+
+  function watchBounds() {
+    if (!watchStage) return null;
+    const r = watchStage.getBoundingClientRect();
+    if (r.width < 60 || r.height < 60) return null;
+    if (r.bottom <= 8 || r.top >= window.innerHeight - 8 || r.right <= 8 || r.left >= window.innerWidth - 8) return { off: true };
+    const pad = 8;
+    return {
+      x: Math.round(r.left + pad), y: Math.round(r.top + pad),
+      width: Math.round(r.width - pad * 2), height: Math.round(r.height - pad * 2),
+    };
+  }
+
+  function scheduleWatchBounds() {
+    if (!desk || !watchOn || destroyed || watchRaf) return;
+    watchRaf = requestAnimationFrame(() => { watchRaf = 0; syncWatchView(); });
+  }
+
+  function watchHideView() {
+    if (!desk || !watchViewShown) return;
+    watchViewShown = false;
+    try { desk.hideView(); } catch (e) { /* ignore */ }
+  }
+
+  function syncWatchView() {
+    if (!desk || destroyed) return;
+    if (!watchOn || watchTabGone || !watchTabKey) { watchHideView(); return; }
+    const b = watchBounds();
+    if (!b || b.off) { watchHideView(); return; }
+    desk.setBounds(b);
+    if (watchViewShown) return;
+    // 先激活运行标签页，再把原生视图显示到预览区上方（WebContentsView 永远盖在 DOM 之上）
+    const token = ++watchToken;
+    showWatchHint('正在载入内嵌运行画面…', true);
+    desk.tabs().then((snap) => {
+      if (token !== watchToken || destroyed || !watchOn) return null;
+      const hit = ((snap && snap.tabs) || []).find((t) => t.key === watchTabKey);
+      if (!hit) {
+        watchTabGone = true;
+        watchOn = false;
+        watchViewShown = false;
+        try { desk.hideView(); } catch (e) { /* ignore */ }
+        updateWatchChrome();
+        renderHead(true);
+        return null;
+      }
+      watchTabId = hit.id;
+      watchTabTitle = hit.title || watchTabTitle;
+      watchTabUrl = hit.url || watchTabUrl;
+      return desk.activateTab(hit.id);
+    }).then(() => {
+      if (token !== watchToken || destroyed || !watchOn || watchTabGone) return;
+      const b2 = watchBounds();
+      if (!b2 || b2.off) return;
+      watchViewShown = true;
+      desk.setBounds(b2);
+      desk.showView();
+      showWatchHint('', false);
+      updateWatchChrome();
+    }).catch(() => { /* ignore */ });
+  }
+
+  function setWatch(on, manual = false) {
+    if (!desk) return;
+    const can = !!watchTabKey && !watchTabGone;
+    if (on && !can) {
+      if (manual) toast('本次运行没有可观看的内嵌标签页（使用了独立浏览器，或标签页已关闭）', 'err', 3200);
+      on = false;
+    }
+    if (manual) watchPref = !!on;
+    if (watchOn === on) { updateWatchChrome(); renderHead(true); return; }
+    watchOn = on;
+    watchToken++;
+    if (!on) watchHideView();
+    updateWatchChrome();
+    renderHead(true);
+    if (on) {
+      requestAnimationFrame(() => { scheduleWatchBounds(); setTimeout(scheduleWatchBounds, 80); });
+    }
+  }
+
+  function toggleWatch() { setWatch(!watchOn, true); }
+
   // ---------------- 运行控制 / 轮询 ----------------
   async function stopRun() {
     try { await api('POST', `/api/runs/${runId}/stop`); toast('已发送停止信号', 'ok'); setTimeout(poll, 400); }
@@ -334,6 +579,7 @@ export async function render(app, { runId }) {
     try {
       const wasLive = isLive();
       run = await api('GET', '/api/runs/' + runId);
+      if (desk) updateWatchFromRun();
       renderHead();
       renderStats();
 

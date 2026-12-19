@@ -92,6 +92,38 @@ def main():
           and xschema["subtables"]["reviews"]["title"] == "用户评论")
     check("xiaomi 延迟设置有随机抖动", xsettings["action_delay_ms"] == 700 and xsettings["action_delay_jitter_ms"] == 400,
           str((xsettings.get("action_delay_ms"), xsettings.get("action_delay_jitter_ms"))))
+    # 京东 / 淘宝 / 拼多多：完整流程模板（搜索 → 列表 → 详情 + 评价子表）
+    def count_type(nodes, ntype):
+        n = 0
+        for x in nodes or []:
+            if x.get("type") == ntype:
+                n += 1
+            n += count_type(x.get("children") or [], ntype)
+        return n
+
+    for tkey, plat in (("jd", "jd.com"), ("taobao", "taobao.com"), ("pdd", "yangkeduo.com")):
+        tpl = templates.get_template(tkey)
+        check(f"{tkey} 模板存在、非骨架且平台正确", tpl is not None and not tpl["skeleton"] and tpl["platform"] == plat,
+              str(tpl and (tpl["skeleton"], tpl["platform"])))
+        tflow, tsettings, terrors = validate_flow(tpl["flow"], tpl["settings"])
+        check(f"{tkey} 模板完整流程校验通过", terrors == [], str(terrors[:2]))
+        tschema = collect_schema(tflow, tsettings)
+        tmain = [c["key"] for c in tschema["main"]]
+        check(f"{tkey} 主表含列表+详情字段",
+              all(k in tmain for k in ("name", "price", "link", "image", "shop", "sales", "detail_name", "detail_price", "detail_image", "detail_shop")),
+              str(tmain))
+        check(f"{tkey} 评价子表 reviews 3 列",
+              [c["key"] for c in tschema["subtables"].get("reviews", {}).get("columns", [])] == ["reviewer", "review_date", "content"],
+              str(tschema["subtables"]))
+        roots = tflow["flow"]
+        check(f"{tkey} 含登录节点与关键步骤（循环/详情点击/提取/返回）",
+              count_type(roots, "login") == 1 and count_type(roots, "loop_list") == 1 and count_type(roots, "extract") >= 3
+              and count_type(roots, "click") == 1 and count_type(roots, "back") == 1,
+              f"login={count_type(roots, 'login')} loop_list={count_type(roots, 'loop_list')} extract={count_type(roots, 'extract')} click={count_type(roots, 'click')} back={count_type(roots, 'back')}")
+    jd_schema = collect_schema(*validate_flow(templates.get_template("jd")["flow"], templates.get_template("jd")["settings"])[:2])
+    check("jd 规格选项子表 sku_options 2 列",
+          [c["key"] for c in jd_schema["subtables"].get("sku_options", {}).get("columns", [])] == ["opt_type", "opt_values"], str(jd_schema["subtables"]))
+
     # 非法流程：mode=var 缺变量名 / 非法 within / 负数 wait_ms
     badv = {"version": 1, "flow": [{"id": "a", "type": "extract", "title": "提取", "table": "main",
                                     "fields": [{"key": "k", "name": "K", "mode": "var"}]}]}

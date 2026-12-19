@@ -640,6 +640,12 @@ class RunManager:
                 storage = saved.get("storage_state") or None
 
         attach = self.pending_attach.pop(run_id, None) or {}
+        if not attach:
+            # 断点续跑：沿用该运行上次记录的内嵌标签页（若之前确实在内嵌页面执行且标签仍开着）
+            stored = run.get("attach") or {}
+            if isinstance(stored, dict) and stored.get("cdp_url") and stored.get("used"):
+                attach = {"cdp_url": stored.get("cdp_url") or "", "tab": stored.get("tab") or "",
+                          "exclude": stored.get("exclude") or ""}
         use_embedded = bool(attach.get("cdp_url"))
 
         session = BrowserSession(
@@ -686,9 +692,13 @@ class RunManager:
                     await session.start_attached(attach["cdp_url"], attach.get("exclude") or "", attach.get("tab") or "")
                     msg = "复用桌面内嵌页面运行任务"
                     with contextlib.suppress(Exception):
+                        db.update_run(run_id, attach={**attach, "used": True})
+                    with contextlib.suppress(Exception):
                         db.add_log(run_id, "info", msg)
                     hub.event({"t": "log", "level": "info", "message": msg, "node_id": ""})
                 except Exception as exc:  # noqa: BLE001
+                    with contextlib.suppress(Exception):
+                        db.update_run(run_id, attach={**attach, "used": False})
                     msg = "内嵌页面接入失败，改用独立浏览器运行：" + str(exc).splitlines()[0][:160]
                     with contextlib.suppress(Exception):
                         db.add_log(run_id, "warn", msg)
