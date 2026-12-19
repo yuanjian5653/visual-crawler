@@ -1,0 +1,68 @@
+"""FastAPI 入口：装配路由 / 静态前端 / 生命周期。"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import db
+from .api_editor import router as editor_router, ws_router
+from .api_misc import router as misc_router
+from .api_runs import router as runs_router
+from .api_tasks import router as tasks_router
+from .env_setup import use_project_temp
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT / "web"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    use_project_temp(ROOT)
+    from .browser.manager import run_manager
+
+    run_manager.ensure_worker()
+    yield
+    from .browser.manager import editor_manager
+
+    try:
+        await editor_manager.close_all()
+    except Exception:
+        pass
+
+
+app = FastAPI(title="网店数据采集器", version="2.0.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _no_store_frontend(request, call_next):
+    """前端静态资源禁止强缓存：代码更新后普通刷新即可生效，避免新旧模块混用。"""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
+
+
+app.include_router(tasks_router)
+app.include_router(runs_router)
+app.include_router(editor_router)
+app.include_router(misc_router)
+app.include_router(ws_router)
+
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(str(WEB_DIR / "index.html"))
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status_code=204)

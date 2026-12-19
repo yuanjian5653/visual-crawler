@@ -1,0 +1,4 @@
+# Scrapling 抓取框架（本项目实际安装版本：0.5.3，Python 3.13.3）
+# fetchers = HTTP 抓取(curl_cffi) + 浏览器抓取(playwright/patchright)
+# rag      = markdownify，page.markdown() 与命令行存 .md 需要它
+scrapling[fetchers,rag]>=0.5.3

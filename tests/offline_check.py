@@ -1,0 +1,362 @@
+"""离线自检：不联网、不启动浏览器。
+
+覆盖：流程校验 / 字段格式化 / schema 收集 / SQLite / 导出(CSV·JSON·XLSX) /
+RunContext 行与子表落库+去重+预览 / 自动识别翻页打分 / REST API / 前端文件齐全 / 模板。
+运行：.venv\\Scripts\\python.exe tests\\offline_check.py
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+# 用临时 DB，避免污染 data/app.db（放在项目 .tmp 下，结束清理）
+(ROOT / ".tmp").mkdir(exist_ok=True)
+TMP_DIR = Path(tempfile.mkdtemp(prefix="octo_check_", dir=str(ROOT / ".tmp")))
+DB_FILE = TMP_DIR / "check.db"
+os.environ["APP_DB_PATH"] = str(DB_FILE)
+
+from app import db, templates  # noqa: E402
+from app.autodetect import score_next_candidates  # noqa: E402
+from app.engine.context import RunContext  # noqa: E402
+from app.engine.formatters import apply_format  # noqa: E402
+from app.export import export_csv, export_json, export_xlsx  # noqa: E402
+from app.flow import collect_schema, validate_flow, validate_task_payload  # noqa: E402
+
+FAILS: list[str] = []
+PASSES = 0
+
+
+def check(name: str, cond, detail: str = ""):
+    global PASSES
+    if cond:
+        PASSES += 1
+        print(f"  ok   {name}")
+    else:
+        FAILS.append(f"{name} {detail}")
+        print(f"  FAIL {name} {detail}")
+
+
+def section(t):
+    print(f"\n== {t} ==")
+
+
+def main():
+    db.set_db_path(DB_FILE)
+    db.init_db()
+
+    # ---------------- 模板 & 流程校验 ----------------
+    section("模板与流程校验")
+    tpls = templates.list_templates()
+    check("模板数量 = 5", len(tpls) == 5, str([t["key"] for t in tpls]))
+    check("books 模板存在且非骨架", any(t["key"] == "books" and not t["skeleton"] for t in tpls))
+    for t in tpls:
+        flow, settings, errors = validate_flow(t["flow"], t["settings"])
+        check(f"模板 {t['key']} 校验通过", errors == [], str(errors[:2]))
+    books = templates.get_template("books")
+    bflow, bsettings, _ = validate_flow(books["flow"], books["settings"])
+    schema = collect_schema(bflow, bsettings)
+    check("books 主表字段 8 个且顺序正确",
+          [c["key"] for c in schema["main"]] == ["title", "link", "price", "detail_title", "detail_price", "rating", "availability", "description"],
+          str([c["key"] for c in schema["main"]]))
+    check("books 子表 detail_rows 2 列", schema["subtables"].get("detail_rows", {}).get("columns") == [{"key": "name", "name": "参数名", "mode": "text"}, {"key": "value", "name": "参数值", "mode": "text"}], str(schema["subtables"]))
+    check("books 子表显示名 = 商品参数", schema["subtables"]["detail_rows"]["title"] == "商品参数")
+
+    # 小米模板：分类 → 系列 → 列表 → 详情（三层嵌套 + 循环变量）
+    xiaomi = templates.get_template("xiaomi")
+    check("xiaomi 模板存在且非骨架", xiaomi is not None and not xiaomi["skeleton"])
+    xflow, xsettings, xerrors = validate_flow(xiaomi["flow"], xiaomi["settings"])
+    check("xiaomi 模板校验通过", xerrors == [], str(xerrors[:2]))
+    xschema = collect_schema(xflow, xsettings)
+    check("xiaomi 主表 14 列且顺序正确",
+          [c["key"] for c in xschema["main"]] == ["category", "series", "name", "price", "link", "image",
+                                                  "detail_name", "detail_price", "sale_desc", "versions", "colors", "comment_link",
+                                                  "satisfied_count", "satisfaction"],
+          str([c["key"] for c in xschema["main"]]))
+    check("xiaomi 主表 category/series 用循环变量取值", [c["mode"] for c in xschema["main"][:2]] == ["var", "var"])
+    check("xiaomi 子表为 sku_options / review_tags / reviews（loop_vars 不进入 schema）",
+          list(xschema["subtables"].keys()) == ["sku_options", "review_tags", "reviews"] and "loop_vars" not in xsettings["subtables"],
+          str(list(xschema["subtables"].keys())))
+    check("xiaomi 子表 sku_options 2 列", [c["key"] for c in xschema["subtables"]["sku_options"]["columns"]] == ["opt_type", "opt_values"])
+    check("xiaomi 评论标签子表 review_tags 2 列", [c["key"] for c in xschema["subtables"]["review_tags"]["columns"]] == ["tag_name", "tag_count"]
+          and xschema["subtables"]["review_tags"]["title"] == "评论标签")
+    check("xiaomi 用户评论子表 reviews 6 列", [c["key"] for c in xschema["subtables"]["reviews"]["columns"]] ==
+          ["reviewer", "review_date", "rating", "content", "likes", "review_link"]
+          and xschema["subtables"]["reviews"]["title"] == "用户评论")
+    check("xiaomi 延迟设置有随机抖动", xsettings["action_delay_ms"] == 700 and xsettings["action_delay_jitter_ms"] == 400,
+          str((xsettings.get("action_delay_ms"), xsettings.get("action_delay_jitter_ms"))))
+    # 非法流程：mode=var 缺变量名 / 非法 within / 负数 wait_ms
+    badv = {"version": 1, "flow": [{"id": "a", "type": "extract", "title": "提取", "table": "main",
+                                    "fields": [{"key": "k", "name": "K", "mode": "var"}]}]}
+    _, _, ev = validate_flow(badv, {})
+    check("mode=var 缺 var 被拒绝", any("变量名" in x for x in ev), str(ev))
+    badwl = {"version": 1, "flow": [{"id": "a", "type": "loop_list", "title": "循环", "items": {"selector_type": "css", "selector": "li", "nth": 0, "within": "page"}, "wait_ms": -1, "children": []}]}
+    _, _, ewl = validate_flow(badwl, {})
+    check("负数 loop_list.wait_ms 被拒绝", any("wait_ms" in x for x in ewl), str(ewl))
+    badw = {"version": 1, "flow": [{"id": "a", "type": "click", "title": "点击",
+                                    "target": {"selector_type": "css", "selector": "a", "nth": 0, "within": "loop_nope"}}]}
+    _, _, ew = validate_flow(badw, {})
+    check("非法 within 被拒绝", any("within" in x for x in ew), str(ew))
+    okloop = {"version": 1, "flow": [{"id": "a", "type": "click", "title": "点击",
+                                      "target": {"selector_type": "css", "selector": "a", "nth": 0, "within": "loop_outer2"}}]}
+    _, _, eok = validate_flow(okloop, {})
+    check("within=loop_outer2 校验通过", eok == [], str(eok))
+
+    # 非法流程
+    bad1 = {"version": 1, "flow": [{"id": "a", "type": "click", "title": "点击", "target": {"selector_type": "css", "selector": "", "nth": 0, "within": "page"}}]}
+    _, _, e1 = validate_flow(bad1, {})
+    check("空选择器被拒绝", any("选择器无效" in x for x in e1), str(e1))
+    bad2 = {"version": 1, "flow": [
+        {"id": "x", "type": "extract", "title": "提取1", "table": "main", "fields": [{"key": "k", "name": "K", "mode": "text", "target": {"selector_type": "css", "selector": "a", "nth": 0, "within": "page"}}]},
+        {"id": "y", "type": "extract", "title": "提取2", "table": "main", "fields": [{"key": "k", "name": "K2", "mode": "text", "target": {"selector_type": "css", "selector": "b", "nth": 0, "within": "page"}}]},
+    ]}
+    _, _, e2 = validate_flow(bad2, {})
+    check("重复字段 key 被拒绝", any("重复" in x for x in e2), str(e2))
+    bad3 = {"version": 1, "flow": [{"id": "a", "type": "loop_page", "title": "翻页", "mode": "click_next", "next": {"selector_type": "css", "selector": "a.next", "nth": 0, "within": "page"}, "children": []}]}
+    _, _, e3 = validate_flow(bad3, {})
+    check("loop_page 缺 max_pages 用默认值可过", e3 == [], str(e3))
+    bad4 = {"version": 1, "flow": [{"id": "a", "type": "unknown_x", "title": "?"}]}
+    _, _, e4 = validate_flow(bad4, {})
+    check("未知节点类型被拒绝", any("未知类型" in x for x in e4), str(e4))
+    bad5 = {"version": 1, "flow": [{"id": "a", "type": "open", "title": "打开", "url": "ftp://x"}]}
+    _, _, e5 = validate_flow(bad5, {})
+    check("非 http 网址被拒绝", any("http" in x for x in e5), str(e5))
+    bad6 = {"version": 1, "flow": [{"id": "a", "type": "loop_page", "title": "翻页", "mode": "url_template", "url_template": "https://x/list", "children": []}]}
+    _, _, e6 = validate_flow(bad6, {})
+    check("url_template 缺 {page} 被拒绝", any("{page}" in x for x in e6), str(e6))
+    bad7 = {"version": 1, "flow": [{"id": "a", "type": "extract", "title": "提取", "table": "comments", "fields": [{"key": "c", "name": "评论", "mode": "text", "target": {"selector_type": "css", "selector": ".c", "nth": 0, "within": "page"}}]}]}
+    f7, s7, e7 = validate_flow(bad7, {})
+    check("子表自动登记到 settings.subtables", e7 == [] and "comments" in s7["subtables"] and s7["subtables"]["comments"]["columns"][0]["key"] == "c", str(s7.get("subtables")))
+    check("validate_task_payload 容错空 flow", validate_task_payload(None, None)[2] != [])
+
+    # ---------------- 格式化 ----------------
+    section("字段格式化")
+    check("trim", apply_format("  hi  ", [{"op": "trim"}]) == "hi")
+    check("collapse_space", apply_format(" a \n\t b ", [{"op": "collapse_space"}]) == "a b")
+    check("replace", apply_format("abcabc", [{"op": "replace", "find": "a", "replace": "X"}]) == "XbcXbc")
+    check("regex", apply_format("star-rating Three", [{"op": "regex", "pattern": r"star-rating\s+(\w+)", "replacement": r"\1"}]) == "Three")
+    check("prefix/suffix 空值不加", apply_format("", [{"op": "prefix", "text": "¥"}]) == "" and apply_format("12", [{"op": "prefix", "text": "¥"}, {"op": "suffix", "text": "元"}]) == "¥12元")
+    check("html_decode", apply_format("A &amp; B", [{"op": "html_decode"}]) == "A & B")
+    check("链式 & 忽略未知操作", apply_format("  <b>x</b>  ", [{"op": "trim"}, {"op": "unknown"}, {"op": "regex", "pattern": "<[^>]+>", "replacement": ""}]) == "x")
+
+    # ---------------- DB CRUD ----------------
+    section("SQLite CRUD")
+    task = db.create_task("测试任务", "描述", bflow, bsettings)
+    check("create_task", task["id"] >= 1 and task["name"] == "测试任务")
+    check("list_tasks node_count=9", db.list_tasks()[0]["node_count"] == 9, str(db.list_tasks()[0]["node_count"]))
+    upd = db.update_task(task["id"], "改名", "", bflow, bsettings)
+    check("update_task", upd["name"] == "改名")
+    dup = db.duplicate_task(task["id"])
+    check("duplicate_task", dup["name"] == "改名 (副本)" and dup["flow"]["flow"][0]["id"] == "n_open")
+    db.delete_task(dup["id"])
+    check("delete_task", db.get_task(dup["id"]) is None)
+    db.save_session(task["id"], {"cookies": [{"name": "a", "value": "b"}], "origins": []}, "1 cookies · x.com")
+    check("save_session + get_session", db.get_session(task["id"])["summary"] == "1 cookies · x.com")
+    check("session_meta", db.get_session_meta(task["id"])["summary"] == "1 cookies · x.com")
+    db.save_session(task["id"], {"cookies": [], "origins": []}, "覆盖")
+    check("save_session upsert", db.get_session(task["id"])["summary"] == "覆盖")
+    db.delete_session(task["id"])
+    check("delete_session", db.get_session(task["id"]) is None)
+
+    # ---------------- RunContext / 落库 / 去重 / 预览 ----------------
+    section("RunContext：行/子表/去重/预览")
+
+    class DummyCtx(RunContext):
+        pass
+
+    run = db.create_run(task["id"], bflow, bsettings)
+    rid = run["id"]
+    ctx = DummyCtx(flow=bflow, settings=bsettings, run_id=rid, preview_only=False)
+    ctx.begin_row()
+    ctx.add_main_values("main", {"title": "A", "link": "http://x/a", "price": "£1"})
+    ctx.add_sub_row("detail_rows", {"name": "UPC", "value": "1"})
+    ctx.add_sub_row("detail_rows", {"name": "Tax", "value": "0"})
+    ctx.end_row()
+    ctx.begin_row()
+    ctx.add_main_values("main", {"title": "A-dup", "link": "http://x/a", "price": "£9"})
+    ctx.add_sub_row("detail_rows", {"name": "X", "value": "Y"})
+    ctx.end_row()
+    ctx.begin_row()  # 空行不落库
+    ctx.end_row()
+    ctx.begin_row()
+    ctx.add_main_values("main", {"title": "B", "link": "http://x/b", "price": "£2"})
+    ctx.end_row()
+    ctx.finalize()
+    items = db.all_items(rid)
+    check("落库 2 条主行（去重 + 空行丢弃）", len(items) == 2, str(len(items)))
+    check("去重保留第一行", items[0]["data"]["title"] == "A" and items[1]["data"]["title"] == "B")
+    subs = db.all_subtable_rows(rid)
+    check("子表只保留非重复主行的 2 行", len(subs.get("detail_rows", [])) == 2 and subs["detail_rows"][0]["parent_seq"] == 1, str(subs))
+    check("count_items", db.count_items(rid, "main") == 2 and db.count_items(rid, "sub:detail_rows") == 2)
+    page = db.get_items_page(rid, "sub:detail_rows", 0, 10)
+    check("子表分页 parent_seq", [r["parent_seq"] for r in page] == [1, 1], str(page))
+    check("get_items_page main", [r["data"]["title"] for r in db.get_items_page(rid, "main")] == ["A", "B"])
+
+    # 预览模式（不写库）
+    pctx = DummyCtx(flow=bflow, settings=bsettings, preview_only=True)
+    evs = []
+    pctx._emitter = evs.append
+    pctx.begin_row()
+    pctx.add_main_values("main", {"title": "P1", "link": "u1"})
+    pctx.add_sub_row("detail_rows", {"name": "n", "value": "v"})
+    pctx.end_row()
+    pctx.finalize()
+    check("预览不写库且产出 preview_rows", len(pctx.preview_rows) == 1 and len(db.all_items(rid)) == 2, str(pctx.preview_rows))
+    check("预览 data 事件", any(e.get("t") == "data" and e.get("data", {}).get("title") == "P1" for e in evs))
+    check("预览 stats", pctx.stats["rows"] == 1 and pctx.stats["subtables"].get("detail_rows") == 1)
+
+    # 循环变量：外层循环层写入，内层循环继承读取（不产生数据行）
+    lctx = DummyCtx(flow=bflow, settings=bsettings, preview_only=True)
+    lctx.push_loop({"kind": "list", "index": 1, "root": object()})
+    lctx.set_loop_vars({"v_category": "手机"})
+    lctx.push_loop({"kind": "list", "index": 1, "root": object()})
+    lctx.set_loop_vars({"v_series": "Xiaomi 数字旗舰"})
+    check("循环变量：内层可读自身与外层变量", lctx.get_var("v_category") == "手机" and lctx.get_var("v_series") == "Xiaomi 数字旗舰")
+    check("循环变量：不存在返回空串", lctx.get_var("nope") == "")
+    check("循环变量：不写数据行", lctx.stats["rows"] == 0 and lctx.current_row is None)
+    lctx.pop_loop()
+    check("循环变量：内层弹出后只剩外层", lctx.get_var("v_series") == "" and lctx.get_var("v_category") == "手机")
+    lctx.pop_loop()
+
+    # ---------------- 日志 / 截图 ----------------
+    section("日志与截图")
+    db.add_log(rid, "info", "hello", "n1")
+    db.add_log(rid, "error", "boom", "n2")
+    logs = db.get_logs(rid)
+    check("日志写入/读取", len(logs) >= 3 and logs[-1]["level"] == "error" and logs[-1]["message"] == "boom", str([l["message"] for l in logs]))
+    check("日志增量 after_id", [l["message"] for l in db.get_logs(rid, after_id=logs[-2]["id"])] == ["boom"])
+    shot_path = TMP_DIR / "s.png"
+    shot_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    sid = db.add_shot(rid, "n2", "fail", str(shot_path))
+    got = db.get_shot(sid)
+    check("截图记录", got is not None and got["node_id"] == "n2")
+    run_detail = db.get_run(rid)
+    check("get_run 带 shots 与 task_name", len(run_detail["shots"]) == 1 and run_detail["task_name"] == "改名")
+
+    # ---------------- 导出 ----------------
+    section("导出：CSV / JSON / XLSX")
+    run_info = {"id": rid, "task_id": task["id"], "task_name": "改名", "status": "success", "finished_at": "2026-12-17 12:00:00"}
+    csv_bytes = export_csv(run_info, schema)
+    text = csv_bytes.decode("utf-8-sig")
+    lines = text.strip().splitlines()
+    check("CSV 带 BOM", csv_bytes.startswith(b"\xef\xbb\xbf"))
+    check("CSV 表头 = 8 列中文名", lines[0].split(",")[0] == "标题" and len(lines[0].split(",")) == 8, lines[0])
+    check("CSV 2 行数据", len(lines) == 3, str(len(lines)))
+    j = json.loads(export_json(run_info, schema).decode("utf-8"))
+    check("JSON 结构", j["run"]["id"] == rid and [r["title"] for r in j["main"]] == ["A", "B"] and len(j["subtables"]["detail_rows"]) == 2)
+    check("JSON 字段按 schema 输出", j["main"][0]["price"] == "£1" and "detail_title" in j["main"][0])
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(export_xlsx(run_info, schema)))
+    check("XLSX sheet: 主表 + 商品参数", wb.sheetnames == ["主表", "商品参数"], str(wb.sheetnames))
+    ws = wb["主表"]
+    check("XLSX 主表表头/数据", ws.cell(1, 1).value == "标题" and ws.cell(2, 1).value == "A" and ws.max_row == 3, f"{ws.cell(1,1).value},{ws.max_row}")
+    ws2 = wb["商品参数"]
+    check("XLSX 子表首列主表行号 + 列", ws2.cell(1, 1).value == "主表行号" and ws2.cell(1, 2).value == "参数名" and ws2.cell(2, 1).value == 1 and ws2.max_row == 3, f"{ws2.cell(1,1).value},{ws2.max_row}")
+
+    # ---------------- 自动识别打分 ----------------
+    section("启发式自动识别（翻页打分）")
+    best = score_next_candidates([
+        {"selector": "a.prev", "text": "上一页", "cls": "prev", "id": "", "rel": "", "aria": "", "parent_cls": "pager", "disabled": False},
+        {"selector": "a.next", "text": "next", "cls": "", "id": "", "rel": "", "aria": "", "parent_cls": "pager", "disabled": False},
+        {"selector": "a.home", "text": "首页", "cls": "", "id": "", "rel": "", "aria": "", "parent_cls": "", "disabled": False},
+    ])
+    check("书籍站 next 被选中", best is not None and best["selector"] == "a.next" and best["kind"] == "click_next", str(best))
+    best2 = score_next_candidates([
+        {"selector": "a.more", "text": "加载更多", "cls": "more", "id": "", "rel": "", "aria": "", "parent_cls": "list", "disabled": False},
+    ])
+    check("加载更多识别为 load_more", best2 is not None and best2["kind"] == "load_more", str(best2))
+    best3 = score_next_candidates([
+        {"selector": "button.next", "text": "下一页", "cls": "next disabled", "id": "", "rel": "", "aria": "", "parent_cls": "", "disabled": True},
+    ])
+    check("禁用按钮忽略", best3 is None, str(best3))
+    check("无候选返回 None", score_next_candidates([{"selector": "a.x", "text": "hello", "cls": "", "id": "", "rel": "", "aria": "", "parent_cls": "", "disabled": False}]) is None)
+
+    # ---------------- REST API ----------------
+    section("REST API（TestClient）")
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        r = client.get("/api/health")
+        check("GET /api/health", r.status_code == 200 and r.json()["ok"] is True)
+        r = client.get("/api/templates")
+        check("GET /api/templates", r.status_code == 200 and len(r.json()) == 5)
+        r = client.post("/api/templates/books/use")
+        check("POST /api/templates/books/use", r.status_code == 200 and r.json()["name"].startswith("Books"))
+        tid = r.json()["id"]
+        r = client.get("/api/tasks")
+        check("GET /api/tasks", r.status_code == 200 and any(t["id"] == tid for t in r.json()))
+        r = client.get(f"/api/tasks/{tid}")
+        check("GET /api/tasks/{id}", r.status_code == 200 and len(r.json()["flow"]["flow"]) == 2)
+        r = client.post("/api/tasks", json={"name": "空任务", "start_url": ""})
+        check("POST /api/tasks（空流程）", r.status_code == 200 and r.json()["flow"]["flow"] == [])
+        empty_id = r.json()["id"]
+        r = client.post(f"/api/tasks/{empty_id}/runs")
+        check("空流程运行被拒绝 400", r.status_code == 400 and "流程为空" in r.json()["detail"], str(r.status_code))
+        r = client.post("/api/tasks", json={"name": "带网址", "start_url": "https://books.toscrape.com/"})
+        check("start_url 生成 open 节点", r.status_code == 200 and r.json()["flow"]["flow"][0]["type"] == "open" and r.json()["flow"]["flow"][0]["url"] == "https://books.toscrape.com/")
+        bad = client.get(f"/api/tasks/{tid}").json()
+        bad["flow"]["flow"][0]["url"] = "not-a-url"
+        r = client.put(f"/api/tasks/{tid}", json={"name": "Books", "description": "", "flow": bad["flow"], "settings": bad["settings"]})
+        check("PUT 非法保存 400", r.status_code == 400, str(r.status_code))
+        r = client.post(f"/api/tasks/{tid}/duplicate")
+        check("POST duplicate", r.status_code == 200 and "(副本)" in r.json()["name"])
+        r = client.get(f"/api/runs/{rid}")
+        check("GET /api/runs/{id} 带 schema", r.status_code == 200 and len(r.json()["schema"]["main"]) == 8)
+        r = client.get(f"/api/runs/{rid}/items?table=main")
+        check("GET items main", r.status_code == 200 and r.json()["total"] == 2 and len(r.json()["rows"]) == 2)
+        r = client.get(f"/api/runs/{rid}/items?table=sub:detail_rows")
+        check("GET items subtable", r.status_code == 200 and r.json()["total"] == 2)
+        r = client.get(f"/api/runs/{rid}/items?table=sub:nope")
+        check("GET items 未知子表 400", r.status_code == 400)
+        r = client.get(f"/api/runs/{rid}/logs?after_id=0")
+        check("GET logs", r.status_code == 200 and len(r.json()) >= 2)
+        r = client.get(f"/api/runs/{rid}/export?fmt=csv")
+        check("GET export csv", r.status_code == 200 and r.content.startswith(b"\xef\xbb\xbf"))
+        r = client.get(f"/api/runs/{rid}/export?fmt=xlsx")
+        check("GET export xlsx", r.status_code == 200 and r.content[:2] == b"PK")
+        r = client.get(f"/api/runs/{rid}/export?fmt=json")
+        check("GET export json", r.status_code == 200 and r.json()["run"]["id"] == rid)
+        r = client.get(f"/api/runs/{rid}/export?fmt=pdf")
+        check("GET export 非法格式 400", r.status_code == 400)
+        r = client.get(f"/api/runs/{rid}/shots/{sid}")
+        check("GET shot png", r.status_code == 200 and r.content.startswith(b"\x89PNG"))
+        r = client.get(f"/api/runs/{rid}/shots/99999")
+        check("GET 不存在 shot 404", r.status_code == 404)
+        r = client.get("/api/tasks/99999")
+        check("GET 不存在任务 404", r.status_code == 404)
+        r = client.get("/")
+        check("GET / 返回 index.html", r.status_code == 200 and "网店数据采集器" in r.text)
+        r = client.delete(f"/api/tasks/{empty_id}")
+        check("DELETE task", r.status_code == 200 and client.get(f"/api/tasks/{empty_id}").status_code == 404)
+
+    # ---------------- 前端文件 ----------------
+    section("前端文件")
+    web = ROOT / "web"
+    for rel in ["index.html", "style.css", "app.js", "lib/ui.js", "components/screencast.js", "components/flow_canvas.js",
+                "views/tasks.js", "views/templates.js", "views/data.js", "views/editor.js", "views/run.js"]:
+        p = web / rel
+        check(f"web/{rel} 存在且非空", p.exists() and p.stat().st_size > 200)
+    check("index.html 引用 app.js 与 style.css", "/static/app.js" in (web / "index.html").read_text(encoding="utf-8") and "/static/style.css" in (web / "index.html").read_text(encoding="utf-8"))
+    for keyword, f in [("class Screencast", "components/screencast.js"), ("onDrop", "components/flow_canvas.js"), ("autodetect", "views/editor.js"), ("api/runs", "views/run.js")]:
+        check(f"{f} 含关键实现 {keyword}", keyword in (web / f).read_text(encoding="utf-8"))
+
+    # ---------------- 收尾 ----------------
+    print("\n" + "=" * 52)
+    print(f"通过 {PASSES} 项，失败 {len(FAILS)} 项")
+    if FAILS:
+        for f in FAILS:
+            print("  FAIL:", f)
+    shutil.rmtree(TMP_DIR, ignore_errors=True)
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>网店数据采集器 · 可视化采集工作台</title>
+  <meta name="color-scheme" content="light" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%231B4D3E'/%3E%3Ccircle cx='12' cy='11' r='3' fill='%23F2F4EF'/%3E%3Cpath d='M12 14v10h10' stroke='%23F2F4EF' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round' opacity='.6'/%3E%3Ccircle cx='23' cy='24' r='3.2' fill='%23FF6B47'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/style.css?v=20261219c" />
+</head>
+<body>
+  <a class="skip-link" href="#app">跳到主要内容</a>
+  <header class="topbar">
+    <a class="brand" href="#/tasks" aria-label="返回任务列表">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <rect width="36" height="36" rx="10" fill="#1B4D3E"/>
+          <circle cx="12" cy="11" r="3" fill="#F2F4EF"/>
+          <path d="M12 14v10h10" stroke="#F2F4EF" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+          <circle cx="23" cy="11" r="1.8" fill="#F2F4EF" opacity=".4"/>
+          <circle cx="23" cy="24" r="3.2" fill="#FF6B47"/>
+        </svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-title">网店数据采集器</span>
+        <span class="brand-sub">可视化采集工作台 · Playwright</span>
+      </span>
+    </a>
+    <nav class="topnav" id="topnav" aria-label="主导航">
+      <a href="#/tasks" data-view="tasks">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="2.4"/></svg>
+        任务
+      </a>
+      <a href="#/templates" data-view="templates">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 16.5 9 5 9-5"/></svg>
+        模板
+      </a>
+      <a href="#/data" data-view="data">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+        数据
+      </a>
+    </nav>
+    <div class="topbar-right" id="topbarRight">
+      <span id="engineStatus" class="engine-status"><span class="dot"></span><span class="engine-text">检测引擎…</span></span>
+    </div>
+  </header>
+  <main id="app"></main>
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/app.js?v=20261219c"></script>
+</body>
+</html>

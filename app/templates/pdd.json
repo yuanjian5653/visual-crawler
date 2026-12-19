@@ -1,0 +1,17 @@
+{
+  "key": "pdd",
+  "name": "拼多多 · 骨架（待选点）",
+  "platform": "pinduoduo.com",
+  "description": "平台骨架：打开拼多多首页 + 登录节点 + 等待。后续用「自动识别」或「选点」补充搜索/列表/详情/评论步骤；登录：调试运行到登录节点，在弹出的画面中手动登录后点【已完成登录】。",
+  "available": true,
+  "skeleton": true,
+  "flow": {
+    "version": 1,
+    "flow": [
+      {"id": "n_open", "type": "open", "title": "打开拼多多首页", "url": "https://www.pinduoduo.com/", "wait_until": "domcontentloaded", "timeout_ms": 25000, "wait_after_ms": 1000},
+      {"id": "n_login", "type": "login", "title": "登录（手动登录并保存会话）", "timeout_ms": 300000},
+      {"id": "n_wait", "type": "wait", "title": "等待页面稳定", "mode": "delay", "ms": 1000}
+    ]
+  },
+  "settings": {"headless": true, "default_timeout_ms": 15000, "action_delay_ms": 500, "subtables": {}, "dedup": {"main": []}}
+}

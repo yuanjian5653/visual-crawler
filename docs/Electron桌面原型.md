@@ -1,0 +1,98 @@
+# Electron 桌面原型（内嵌 Chromium，复刻八爪鱼交互）
+
+本原型在保留现有 FastAPI 后端与 `web/` 编辑器的基础上，增加一个 Electron 桌面外壳，把“服务端投屏 + 输入转发”的预览区换成**原生内嵌 Chromium 视图**，日常浏览/选点不再经过截帧与网络转发。
+
+## 快速启动
+
+```powershell
+# 方式 A：双击项目根目录的 start_desktop.bat
+
+# 方式 B：命令行
+cd desktop
+npm install        # 首次需要（若已有 node_modules/electron/dist 可跳过）
+npm start          # 等价于 node launch.js
+```
+
+- 默认后端端口 `8000`、CDP 端口 `9223`。如果本机已有 `run.py` 在运行会直接复用；否则 Electron 会自动拉起 `.venv/Scripts/python.exe run.py --port 8000`。
+- 可用环境变量覆盖：`WB_BACKEND_PORT`、`WB_CDP_PORT`、`WB_PYTHON`。
+- 在远程/沙箱环境启动 Electron 若遇到沙箱报错，可附加参数：`node launch.js --no-sandbox --disable-gpu`。
+
+## 功能一览
+
+| 能力 | 说明 |
+| --- | --- |
+| 内嵌 Chromium 浏览器 | 预览区由多个原生 `WebContentsView` 渲染，鼠标/滚轮/键盘原生直达，不走投屏截帧 |
+| 多标签页 | 预览区顶部有页签栏：`+` 新建、点页签切换、`×` 关闭；页面内 `target=_blank` / `window.open` 自动开新标签；切换标签后选点/预览/调试自动跟随当前标签（即使多个标签是同一个 URL） |
+| 选点 + 键盘导航 | 页内悬停高亮 + 点击选取；页面持焦时 `↑父级 ↓子级 ←→兄弟 Enter 确认 Esc 取消` 直接在真实页面上生效，高亮框与底部提示同步移动 |
+| 正式运行复用内嵌页面 | 编辑器工具栏「运行」或任务列表「运行」会在内嵌浏览器里新建一个标签页执行整个流程（日志写“复用桌面内嵌页面运行任务”），运行结果页仍可正常查看数据/日志/截图 |
+| 登录态保存与复用 | 调试「登录」节点 → 在内嵌页面里完成登录 → 点「已完成登录」，把当前浏览器上下文 cookies/存储写入任务登录会话；之后 Web 模式（独立浏览器）与桌面内嵌模式的正式运行都携带该登录态 |
+
+## 架构
+
+```
+Electron 主窗口（加载现有编辑器 web UI）
+  ├─ preload.js 暴露 window.wbDesktop（视图/标签/导航/选点按键）
+  ├─ 多标签页 WebContentsView  ← 每个标签一个真实 Chromium 页面（原生渲染），写入唯一标记 window.name / window.__wbTabKey
+  │      ▲
+  │      │ 本机 CDP（--remote-debugging-port=9223，Playwright connect_over_cdp）
+  │      │
+  └─ Python FastAPI 后端（复用现有任务/流程/引擎/导出）
+        ├─ BrowserSession.start_attached(cdp, exclude, tab_key) → 按标签标记精确接管当前标签页
+        ├─ preview_probe.js  → 选择器高亮直接画进内嵌页面
+        ├─ pick_inpage.js    → 页内悬停/点击/键盘事件经 console 前缀回传 → WebSocket → 编辑器
+        ├─ EditorSession.attach_tab() → 切换标签页时只重新接入页面，会话/日志/WS 不变
+        ├─ FlowInterpreter   → 「测试选中 / 运行到选中」直接在内嵌页面执行
+        └─ RunManager        → 正式运行可挂到新建内嵌标签页（attach_cdp/attach_tab），失败自动回退独立浏览器
+```
+
+关键改动：
+
+- `desktop/main.js`：启动/复用后端；主窗口加载 UI 并写入 `window.__wbShell` 标记（后端据此排除 UI 页面）；多标签管理（`createTab / activateTab / closeTab`）、bounds 只作用于激活标签、popup 开新标签、`wb:tabs` / `wb:nav` 事件广播；选点模式下用 `before-input-event` 截获方向键 / Enter / Esc 发给 UI；整页刷新时自动收起原生视图。
+- `desktop/preload.js`：`contextBridge` 暴露 `wbDesktop`：`ensureView / setBounds / showView / hideView / goto / back / reload / onNav` + 多标签 `tabs / newTab / activateTab / closeTab / onTabs` + `setPickKeys / onPickKey`。
+- `desktop/launch.js`：清理 `ELECTRON_RUN_AS_NODE`，首次启动异常退出自动带 `--no-sandbox --disable-gpu` 重试（见文末排查）。
+- `web/components/desktop_preview.js`：桌面模式的预览适配器，替代 `Screencast` 画布；同步预览区矩形到原生视图、连接编辑器 WebSocket 接收日志/调试/导航事件。
+- `web/views/editor.js`：检测 `window.wbDesktop.enabled` 后走桌面分支；新增页签栏（`renderTabs / onDesktopTabs / reattachActiveTab`）与 `inpage_key / inpage_hover` 事件；`handlePickKey` 统一处理键盘导航（UI 文档按键与页面回传事件会去重）；「运行」与 `tasks.js` 的运行按钮在桌面模式下先新建标签页再把 `attach_cdp / attach_exclude / attach_tab` 传给运行接口。
+- `app/browser/session.py`：`BrowserSession.start_attached(cdp_url, exclude_url, tab_key)`：跳过 UI 页面（URL 特征 + `window.__wbShell` 标记），按外壳写入的标签标记（`window.name` / `window.__wbTabKey`）选中目标标签页（支持同 URL 多标签）；关闭时只断开 Playwright，不关闭内嵌页面。
+- `app/browser/manager.py`：
+  - `EditorSession.attach_tab()`：切标签时新建接入并替换当前 `BrowserSession`（带锁、原选点模式自动退出），sid / 日志 / WS 不变；
+  - `_on_inpage_pick()` 新增 `hover`（转发 `inpage_hover`）与 `key`（转发 `inpage_key`）事件；
+  - `probe_nav()` 键盘导航后调用页内 `inpage_picker({"focus": selector})` 让真实页面里的高亮框跟到新元素；
+  - `save_login()` / `_read_storage_state()`：优先 `context.storage_state()`，CDP 接入下读取异常/为空时回退 `Storage.getCookies` 并规范化；摘要优先展示当前页面域名的 cookie；
+  - `RunManager.submit(run_id, attach=...)`：正式运行可复用内嵌标签页，`start_attached` 失败时自动回退独立浏览器并写一条 warn 日志。
+- `app/api_editor.py`：`/api/editor/open` 支持 `attach_tab`；新增 `POST /api/editor/{sid}/attach_tab`。
+- `app/api_runs.py`：`POST /api/tasks/{id}/runs` 可选 body `{attach_cdp, attach_tab, attach_exclude}`。
+- `app/browser/pick_inpage.js`：悬停元素变化时上报 `hover`；`onKey` 把方向键/Enter 作为 `key` 事件上报（Esc 仍直接取消）；`focus(selector)` 支持键盘导航后把高亮框移到新元素，并让滚动时保持跟踪该元素；`send()` 优先 `window.__wbPickEvent`（原有有头模式），否则走 console 前缀（桌面接入模式）。
+- `web/style.css`：新增 `.dtabs / .dtab / .dtab-spin / .dtab-x / .dtab-add` 页签栏样式（暗色监视器风格，加载中显示旋转小点）。
+
+## 已验证（Playwright 经 CDP 驱动 Electron 窗口实测）
+
+- 打开任务进入编辑器：自动创建内嵌视图并接入；按任务首个 `open` 节点地址导航，地址栏与页签标题同步。
+- 多标签：`+` 新建并激活；`goto` 导航后页签标题/地址栏同步；点页签切换，后端编辑器会话自动重新接入当前标签（选点脚本 `#__wb_pick_layer` 只出现在激活标签的页面里）；关闭激活标签后自动激活相邻标签并跟随；在页面里 `window.open` / `target=_blank` 会开新标签；三个标签同一 URL 时仍能靠标签标记精确区分，互不串页。
+- 选点与键盘导航（桌面模式）：选点模式下鼠标悬停页内元素 → 底部提示更新为元素描述 + 相似元素数；`ArrowUp` 选中父级 `div.page-header.action`、`→` 移到兄弟 `form.form-horizontal`，页内高亮框坐标/高度与提示同步变化；`Enter` 弹出操作菜单（提取数据/点击/循环/取消）；`Esc` 退出选点并清除页内高亮层；定向「选取」悬停后按 `Enter` 自动回填选择器（如 `div.item:nth-of-type(2) > span.price`）并立即预览高亮。
+- 正式运行复用内嵌页面（编辑器「运行」与任务列表「立即运行任务」两个入口）：新建标签页并把运行挂到该标签页，日志出现“复用桌面内嵌页面运行任务”、无回退警告；数据 3 行（商品一/二/三 + 价格）与页面一致，运行结束后该标签停留在页面最终地址。
+- 登录态（本地测试站）：调试「登录」节点弹出登录提示 → 在内嵌页面点击登录（服务端 Set-Cookie `sid=abc123`）→「已完成登录」保存成功（会话摘要带 cookie）；随后 Web 模式独立无头运行得到 `who=abc123`（证明 storage_state 恢复生效），桌面内嵌模式运行同样得到 `who=abc123` 且日志含“使用已保存的登录会话”。
+- 兼容回归：纯 Web 模式（非 Electron）编辑器仍用投屏画布（1280×800 正常出帧）、页签栏隐藏、选点/取消正常、控制台 0 错误；后端 Web 模式会话打开/预览（total=3）/选点模式/键盘导航/关闭均正常；`tests/offline_check.py` 116 项通过。
+
+## 当前限制与后续
+
+- 页签栏只在编辑器页内显示；任务列表/运行结果页没有全局标签栏（运行结果页按设计不显示浏览器画面）。
+- 页面里的 `window.open` / 弹窗级联统一在桌面外壳内开新标签（不做独立弹窗窗口）；`target=_blank` 打开的标签不会自动继承 opener 的脚本关系。
+- 桌面模式选点用鼠标或键盘（↑↓←→/Enter/Esc）操作；输入框类元素在选点模式下仍推荐切回浏览模式填写。键盘导航的“当前元素”起点是页面里最后悬停的元素（悬停后才可用方向键移动）。
+- 视图尺寸等于编辑器中预览区域大小（约 814×455），不是固定的 1280×800；依赖视口的站点行为可能略有差异。可在后续加缩放策略。
+- 选点操作菜单位于右侧属性栏固定位置；原生视图永远盖在 DOM 之上，无法像普通弹窗那样在页面内浮层显示。
+- 正式运行复用内嵌页面时，运行会在新建的标签页里进行并保持可见；运行期间切到别的标签页不会中断本次运行。
+- Electron 内嵌页面使用独立的持久化分区（`desktop/.user-data`），在桌面模式里登录过的站点下次启动仍保持登录。
+- 未做打包（electron-builder）；当前通过 `npm start` 运行原型。
+- Electron 版本：`^43.3.0`（本机已安装 `desktop/node_modules/electron/dist` 并配置 `path.txt`，可直接启动）。
+
+## 启动故障排查（npm start 立刻退出且无输出）
+
+现象：执行 `npm start` 或双击 `start_desktop.bat` 后瞬间回到命令行、没有任何报错，进程退出码为 `3`（即 `2147483651` / `0x80000003`，Chromium 初始化阶段的断点错误）。这是 Electron 在受限会话（沙箱化终端、无桌面权限的会话、部分远程/容器环境）里无法启用 Chromium 沙箱导致的静默崩溃，与项目代码无关。
+
+处理：`desktop/launch.js` 现在会在首次启动 20 秒内异常退出时，自动带 `--no-sandbox --disable-gpu` 重试一次，并在终端打印一行提示：
+
+```
+[desktop] Electron 首次启动异常退出（code=2147483651，40ms），正在以 --no-sandbox --disable-gpu 重试…
+```
+
+正常桌面环境（资源管理器双击 `start_desktop.bat`、普通 PowerShell）不需要关闭沙箱，不会触发重试。若两次都失败，`launch.js` 会输出错误码与手动命令，`start_desktop.bat` 会 `pause` 保留窗口。也可手动指定参数：`npm start -- --no-sandbox --disable-gpu`。

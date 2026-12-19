@@ -1,0 +1,110 @@
+{
+  "key": "books",
+  "name": "Books to Scrape · 图书完整示例",
+  "platform": "books.toscrape.com",
+  "description": "完整可运行的示例：打开分类页 → 翻页循环（点击下一页）→ 列表循环（20 本/页）→ 点击进详情 → 提取主表字段 → 子表（商品参数表）→ 返回列表。覆盖核心节点。",
+  "available": true,
+  "skeleton": false,
+  "flow": {
+    "version": 1,
+    "flow": [
+      {
+        "id": "n_open",
+        "type": "open",
+        "title": "打开图书分类页",
+        "url": "https://books.toscrape.com/catalogue/category/books/fiction_10/index.html",
+        "wait_until": "domcontentloaded",
+        "timeout_ms": 20000,
+        "wait_after_ms": 500
+      },
+      {
+        "id": "n_page",
+        "type": "loop_page",
+        "title": "翻页循环",
+        "mode": "click_next",
+        "next": {"selector_type": "css", "selector": "ul.pager li.next a", "nth": 0, "within": "page"},
+        "max_pages": 10,
+        "stop_if_repeat": true,
+        "wait_after_click_ms": 700,
+        "children": [
+          {
+            "id": "n_list",
+            "type": "loop_list",
+            "title": "循环商品列表",
+            "items": {"selector_type": "css", "selector": "ol.row > li", "nth": 0, "within": "page"},
+            "max_loops": 0,
+            "children": [
+              {
+                "id": "n_ext_list",
+                "type": "extract",
+                "title": "提取列表字段",
+                "table": "main",
+                "fields": [
+                  {"key": "title", "name": "标题", "mode": "text", "target": {"selector_type": "css", "selector": "h3 a", "nth": 0, "within": "loop_item"}},
+                  {"key": "link", "name": "链接", "mode": "href", "target": {"selector_type": "css", "selector": "h3 a", "nth": 0, "within": "loop_item"}},
+                  {"key": "price", "name": "价格", "mode": "text", "target": {"selector_type": "css", "selector": ".price_color", "nth": 0, "within": "loop_item"}}
+                ]
+              },
+              {
+                "id": "n_click",
+                "type": "click",
+                "title": "进入商品详情",
+                "target": {"selector_type": "css", "selector": "h3 a", "nth": 0, "within": "loop_item"}
+              },
+              {
+                "id": "n_wait_detail",
+                "type": "wait",
+                "title": "等待详情页加载",
+                "mode": "element",
+                "target": {"selector_type": "css", "selector": "h1", "nth": 0, "within": "page"},
+                "timeout_ms": 8000
+              },
+              {
+                "id": "n_ext_detail",
+                "type": "extract",
+                "title": "提取详情字段",
+                "table": "main",
+                "fields": [
+                  {"key": "detail_title", "name": "详情标题", "mode": "text", "target": {"selector_type": "css", "selector": "h1", "nth": 0, "within": "page"}},
+                  {"key": "detail_price", "name": "详情价格", "mode": "text", "target": {"selector_type": "css", "selector": ".product_main .price_color", "nth": 0, "within": "page"}},
+                  {"key": "rating", "name": "评分", "mode": "attr", "attr": "class", "format": [{"op": "regex", "pattern": "star-rating\\s+(\\w+)", "replacement": "\\1"}], "target": {"selector_type": "css", "selector": "p.star-rating", "nth": 0, "within": "page"}},
+                  {"key": "availability", "name": "库存", "mode": "text", "format": [{"op": "collapse_space"}], "target": {"selector_type": "css", "selector": "p.instock.availability", "nth": 0, "within": "page"}},
+                  {"key": "description", "name": "简介", "mode": "text", "format": [{"op": "collapse_space"}], "target": {"selector_type": "css", "selector": "#product_description + p", "nth": 0, "within": "page"}}
+                ]
+              },
+              {
+                "id": "n_ext_rows",
+                "type": "extract",
+                "title": "提取参数表（子表）",
+                "table": "detail_rows",
+                "repeat": {"selector_type": "css", "selector": "table.table-striped tr", "nth": 0, "within": "page", "max_items": 50},
+                "fields": [
+                  {"key": "name", "name": "参数名", "mode": "text", "target": {"selector_type": "css", "selector": "th", "nth": 0, "within": "repeat_item"}},
+                  {"key": "value", "name": "参数值", "mode": "text", "target": {"selector_type": "css", "selector": "td", "nth": 0, "within": "repeat_item"}}
+                ]
+              },
+              {
+                "id": "n_back",
+                "type": "back",
+                "title": "返回列表页"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "headless": true,
+    "default_timeout_ms": 15000,
+    "action_delay_ms": 200,
+    "subtables": {
+      "detail_rows": {
+        "name": "商品参数",
+        "columns": [{"key": "name", "name": "参数名"}, {"key": "value", "name": "参数值"}]
+      }
+    },
+    "dedup": {"main": ["link"]},
+    "common_fields": ["title", "price", "link", "image"]
+  }
+}

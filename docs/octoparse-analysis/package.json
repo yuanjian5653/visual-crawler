@@ -1,0 +1,30 @@
+{
+    "name": "octopus",
+    "productName": "Octopus8",
+    "description": "八爪鱼采集器客户端",
+    "author": "深圳数阔信息技术有限公司",
+    "private": true,
+    "main": "./main.js",
+    "homepage": "./",
+    "DEV": false,
+    "dependencies": {
+        "@electron/remote": "2.1.3",
+        "electron-log": "4.4.1",
+        "electron-store": "8.2.0",
+        "socket.io": "3.1.2",
+        "jsonpath": "^1.0.3",
+        "mysql2": "3.14.4",
+        "@azure/msal-node": "3.8.4",
+        "@octopus/ai-pagination-trial": "0.1.0",
+        "@octopus/browser-runtime": "1.1.21",
+        "@octopus/webview-kit": "1.0.9",
+        "@octopus/workflow-core": "1.0.9",
+        "@octopus/sqlite": "1.0.2",
+        "@octopus/octopus-protect": "1.0.0"
+    },
+    "optionalDependencies": {
+        "oracledb": "6.10.0",
+        "@octopus/msnodesqlv8": "4.5.0"
+    },
+    "version": "10.2.1"
+}

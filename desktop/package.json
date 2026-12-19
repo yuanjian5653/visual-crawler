@@ -1,0 +1,13 @@
+{
+  "name": "wb-desktop-prototype",
+  "version": "0.1.0",
+  "description": "Electron 外壳原型：内嵌 Chromium 浏览器视图 + 复用现有可视化采集编辑器",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "node launch.js"
+  },
+  "devDependencies": {
+    "electron": "^43.3.0"
+  }
+}

@@ -1,0 +1,768 @@
+{
+  "key": "xiaomi",
+  "name": "小米商城 · 分类→系列→列表→详情+评价（手机）",
+  "platform": "mi.com",
+  "description": "打开 mi.com 全部商品分类页 → 循环商品大类（默认只跑第 1 个大类「手机」；把大类循环的 max_loops 改为 0 可覆盖全部大类）→ 逐个点击系列（Xiaomi 数字旗舰 / Xiaomi MIX / Civi / REDMI…）进入商品列表，列表字段写入主表 → 循环点击商品（新标签打开详情页）提取详情字段与款式选项子表 → 点击导航栏「用户评价」进入评价页（新标签）：满意人数/满意度写入主表，评论标签写入 review_tags 子表（每产品不同，如 综合/价格实惠/颜值够高…），热门评论前 5 条写入 reviews 子表 → 返回列表。已内置防风控延迟：节点间 700ms + 0~400ms 随机抖动、点击系列后等 2.2s、详情页等价格元素出现后再提取、评价页等标签/评论列表出现（可选等待，最长 12s/8s）后再提取、提取后各停顿 0.5~0.6s、系列之间停 1.2s。注意：电视 / 笔记本 / 出行穿戴 / 耳机等大类下部分系列链接直达商品详情页（没有列表页），会被自动跳过，只采集有列表页的系列。",
+  "available": true,
+  "skeleton": false,
+  "flow": {
+    "version": 1,
+    "flow": [
+      {
+        "id": "n_open",
+        "type": "open",
+        "title": "打开小米商城全部商品分类",
+        "url": "https://www.mi.com/shop/category/list",
+        "wait_until": "domcontentloaded",
+        "timeout_ms": 30000,
+        "wait_after_ms": 1800
+      },
+      {
+        "id": "n_wait_cat",
+        "type": "wait",
+        "title": "等待分类区块加载完成",
+        "mode": "element",
+        "target": {
+          "selector_type": "css",
+          "selector": ".mi-category-list .category-box",
+          "nth": 0,
+          "within": "page"
+        },
+        "timeout_ms": 15000
+      },
+      {
+        "id": "n_cat_loop",
+        "type": "loop_list",
+        "title": "循环商品大类（默认仅手机：max_loops=1，改 0 为全部大类）",
+        "items": {
+          "selector_type": "css",
+          "selector": ".mi-category-list .category-box",
+          "nth": 0,
+          "within": "page"
+        },
+        "max_loops": 1,
+        "children": [
+          {
+            "id": "n_series_loop",
+            "type": "loop_list",
+            "title": "循环商品系列（数字旗舰 / MIX / Civi / REDMI…）",
+            "items": {
+              "selector_type": "css",
+              "selector": ".category-list > li",
+              "nth": 0,
+              "within": "loop_item"
+            },
+            "max_loops": 0,
+            "children": [
+              {
+                "id": "n_save_series",
+                "type": "extract",
+                "title": "记录大类/系列名到循环变量（不输出）",
+                "table": "loop_vars",
+                "fields": [
+                  {
+                    "key": "v_category",
+                    "name": "商品大类",
+                    "mode": "text",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": ".category-tab .title",
+                      "nth": 0,
+                      "within": "loop_outer"
+                    },
+                    "format": [
+                      {
+                        "op": "regex",
+                        "pattern": "^[\\ue000-\\uf8ff]+",
+                        "replacement": ""
+                      },
+                      {
+                        "op": "collapse_space"
+                      }
+                    ]
+                  },
+                  {
+                    "key": "v_series",
+                    "name": "系列",
+                    "mode": "text",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": ".name",
+                      "nth": 0,
+                      "within": "loop_item"
+                    },
+                    "format": [
+                      {
+                        "op": "collapse_space"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "n_click_series",
+                "type": "click",
+                "title": "点击系列 → 进入商品列表",
+                "target": {
+                  "selector_type": "css",
+                  "selector": "a",
+                  "nth": 0,
+                  "within": "loop_item"
+                }
+              },
+              {
+                "id": "n_wait_list",
+                "type": "wait",
+                "title": "等待商品列表加载（延迟 2.2s）",
+                "mode": "delay",
+                "ms": 2200
+              },
+              {
+                "id": "n_prod_loop",
+                "type": "loop_list",
+                "title": "循环商品列表（先等列表项出现，最多 8s）",
+                "items": {
+                  "selector_type": "css",
+                  "selector": ".goods-list .goods-item",
+                  "nth": 0,
+                  "within": "page"
+                },
+                "max_loops": 0,
+                "wait_ms": 8000,
+                "children": [
+                  {
+                    "id": "n_ext_list",
+                    "type": "extract",
+                    "title": "提取列表字段（主表）",
+                    "table": "main",
+                    "fields": [
+                      {
+                        "key": "category",
+                        "name": "商品大类",
+                        "mode": "var",
+                        "var": "v_category"
+                      },
+                      {
+                        "key": "series",
+                        "name": "系列",
+                        "mode": "var",
+                        "var": "v_series"
+                      },
+                      {
+                        "key": "name",
+                        "name": "商品名称",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "h2.title",
+                          "nth": 0,
+                          "within": "loop_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "price",
+                        "name": "价格",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "p.price",
+                          "nth": 0,
+                          "within": "loop_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "link",
+                        "name": "商品链接",
+                        "mode": "href",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "a",
+                          "nth": 0,
+                          "within": "loop_item"
+                        }
+                      },
+                      {
+                        "key": "image",
+                        "name": "主图",
+                        "mode": "attr",
+                        "attr": "src",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".figure img",
+                          "nth": 0,
+                          "within": "loop_item"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "n_click_prod",
+                    "type": "click",
+                    "title": "点击商品 → 新标签进入详情页",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": "a",
+                      "nth": 0,
+                      "within": "loop_item"
+                    }
+                  },
+                  {
+                    "id": "n_wait_detail",
+                    "type": "wait",
+                    "title": "等待详情页加载（价格出现后再提取）",
+                    "mode": "element",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": ".price-info",
+                      "nth": 0,
+                      "within": "page"
+                    },
+                    "timeout_ms": 15000
+                  },
+                  {
+                    "id": "n_ext_detail",
+                    "type": "extract",
+                    "title": "提取详情字段（合并到主表行）",
+                    "table": "main",
+                    "fields": [
+                      {
+                        "key": "detail_name",
+                        "name": "详情名称",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".nav-bar h2",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "detail_price",
+                        "name": "详情价格",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".price-info",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "sale_desc",
+                        "name": "卖点描述",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".sale-desc",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "versions",
+                        "name": "版本选项",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".buy-option .buy-box-child:nth-child(1) .option-box ul",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "regex",
+                            "pattern": "\\s*\\n\\s*",
+                            "replacement": "、"
+                          },
+                          {
+                            "op": "trim"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "colors",
+                        "name": "颜色选项",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".buy-option .buy-box-child:nth-child(2) .option-box ul",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "regex",
+                            "pattern": "\\s*\\n\\s*",
+                            "replacement": "、"
+                          },
+                          {
+                            "op": "trim"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "comment_link",
+                        "name": "评价链接",
+                        "mode": "href",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "a.J_nav_comment",
+                          "nth": 0,
+                          "within": "page"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "n_ext_options",
+                    "type": "extract",
+                    "title": "提取款式选项（子表）",
+                    "table": "sku_options",
+                    "repeat": {
+                      "selector_type": "css",
+                      "selector": ".buy-option .buy-box-child .option-box",
+                      "nth": 0,
+                      "within": "page",
+                      "max_items": 12
+                    },
+                    "fields": [
+                      {
+                        "key": "opt_type",
+                        "name": "款式类型",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".title",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "regex",
+                            "pattern": "^选择",
+                            "replacement": ""
+                          },
+                          {
+                            "op": "trim"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "opt_values",
+                        "name": "可选项",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "ul",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "regex",
+                            "pattern": "\\s*\\n\\s*",
+                            "replacement": "、"
+                          },
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "n_click_comment",
+                    "type": "click",
+                    "title": "点击「用户评价」→ 新标签进入评价页",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": "a.J_nav_comment",
+                      "nth": 0,
+                      "within": "page"
+                    }
+                  },
+                  {
+                    "id": "n_wait_comment",
+                    "type": "wait",
+                    "title": "等待评价页「大家认为」标签出现（可选等待，最多 12s）",
+                    "mode": "element",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": ".comment-top .category .cate-common",
+                      "nth": 0,
+                      "within": "page"
+                    },
+                    "timeout_ms": 12000,
+                    "optional": true
+                  },
+                  {
+                    "id": "n_wait_comment_list",
+                    "type": "wait",
+                    "title": "等待热门评论列表出现（可选等待，最多 8s）",
+                    "mode": "element",
+                    "target": {
+                      "selector_type": "css",
+                      "selector": ".comment-mid .mid-left .l-content .comps",
+                      "nth": 0,
+                      "within": "page"
+                    },
+                    "timeout_ms": 8000,
+                    "optional": true
+                  },
+                  {
+                    "id": "n_ext_review_summary",
+                    "type": "extract",
+                    "title": "提取满意人数/满意度（合并到主表行）",
+                    "table": "main",
+                    "fields": [
+                      {
+                        "key": "satisfied_count",
+                        "name": "满意人数",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".mid-right .m-t span",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "trim"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "satisfaction",
+                        "name": "满意度",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".mid-right .m-b span",
+                          "nth": 0,
+                          "within": "page"
+                        },
+                        "format": [
+                          {
+                            "op": "regex",
+                            "pattern": "^满意度[：:]\\s*",
+                            "replacement": ""
+                          },
+                          {
+                            "op": "trim"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "n_ext_review_tags",
+                    "type": "extract",
+                    "title": "提取「大家认为」评论标签（子表，每产品不同）",
+                    "table": "review_tags",
+                    "repeat": {
+                      "selector_type": "css",
+                      "selector": ".comment-top .category .cate-common:has(span + span)",
+                      "nth": 0,
+                      "within": "page",
+                      "max_items": 20
+                    },
+                    "fields": [
+                      {
+                        "key": "tag_name",
+                        "name": "标签名",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "span:nth-child(1)",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "tag_count",
+                        "name": "人数",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": "span:nth-child(2)",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "regex",
+                            "pattern": "\\D",
+                            "replacement": ""
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "n_ext_reviews",
+                    "type": "extract",
+                    "title": "提取热门评论（子表，前 5 条）",
+                    "table": "reviews",
+                    "repeat": {
+                      "selector_type": "css",
+                      "selector": ".comment-mid .mid-left .l-content .comps",
+                      "nth": 0,
+                      "within": "page",
+                      "max_items": 5
+                    },
+                    "fields": [
+                      {
+                        "key": "reviewer",
+                        "name": "评价人",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".common .tit",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "review_date",
+                        "name": "日期",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".common .times",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "rating",
+                        "name": "评分",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".common .love",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "content",
+                        "name": "评价内容",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".common .des",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "likes",
+                        "name": "点赞数",
+                        "mode": "text",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".common > .appreciate span",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        },
+                        "format": [
+                          {
+                            "op": "collapse_space"
+                          }
+                        ]
+                      },
+                      {
+                        "key": "review_link",
+                        "name": "评价链接",
+                        "mode": "href",
+                        "target": {
+                          "selector_type": "css",
+                          "selector": ".common .des",
+                          "nth": 0,
+                          "within": "repeat_item"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "n_wait_comment_gap",
+                    "type": "wait",
+                    "title": "评论提取后停顿（防风控，0.5s）",
+                    "mode": "delay",
+                    "ms": 500
+                  },
+                  {
+                    "id": "n_back_comment",
+                    "type": "back",
+                    "title": "关闭评价标签页，返回商品详情"
+                  },
+                  {
+                    "id": "n_wait_detail_gap",
+                    "type": "wait",
+                    "title": "详情提取后停顿（防风控，0.6s）",
+                    "mode": "delay",
+                    "ms": 600
+                  },
+                  {
+                    "id": "n_back_detail",
+                    "type": "back",
+                    "title": "关闭详情标签页，返回商品列表"
+                  }
+                ]
+              },
+              {
+                "id": "n_back_list",
+                "type": "back",
+                "title": "返回分类页（继续下一个系列）"
+              },
+              {
+                "id": "n_wait_cat_back",
+                "type": "wait",
+                "title": "等待分类页恢复",
+                "mode": "element",
+                "target": {
+                  "selector_type": "css",
+                  "selector": ".mi-category-list .category-box",
+                  "nth": 0,
+                  "within": "page"
+                },
+                "timeout_ms": 12000
+              },
+              {
+                "id": "n_wait_series_gap",
+                "type": "wait",
+                "title": "系列之间停顿（防风控，1.2s）",
+                "mode": "delay",
+                "ms": 1200
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "headless": true,
+    "default_timeout_ms": 15000,
+    "action_delay_ms": 700,
+    "action_delay_jitter_ms": 400,
+    "subtables": {
+      "sku_options": {
+        "name": "款式选项",
+        "columns": [
+          {
+            "key": "opt_type",
+            "name": "款式类型"
+          },
+          {
+            "key": "opt_values",
+            "name": "可选项"
+          }
+        ]
+      },
+      "review_tags": {
+        "name": "评论标签",
+        "columns": [
+          {
+            "key": "tag_name",
+            "name": "标签名"
+          },
+          {
+            "key": "tag_count",
+            "name": "人数"
+          }
+        ]
+      },
+      "reviews": {
+        "name": "用户评论",
+        "columns": [
+          {
+            "key": "reviewer",
+            "name": "评价人"
+          },
+          {
+            "key": "review_date",
+            "name": "日期"
+          },
+          {
+            "key": "rating",
+            "name": "评分"
+          },
+          {
+            "key": "content",
+            "name": "评价内容"
+          },
+          {
+            "key": "likes",
+            "name": "点赞数"
+          },
+          {
+            "key": "review_link",
+            "name": "评价链接"
+          }
+        ]
+      }
+    },
+    "dedup": {
+      "main": [
+        "link"
+      ]
+    },
+    "common_fields": [
+      "name",
+      "price",
+      "link",
+      "image"
+    ]
+  }
+}

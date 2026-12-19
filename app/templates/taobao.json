@@ -1,0 +1,17 @@
+{
+  "key": "taobao",
+  "name": "淘宝 · 骨架（待选点）",
+  "platform": "taobao.com",
+  "description": "平台骨架：打开淘宝首页 + 登录节点 + 等待。淘宝反爬较强，需先保存登录会话；后续用「自动识别」或「选点」补充搜索/列表/详情/评论步骤。",
+  "available": true,
+  "skeleton": true,
+  "flow": {
+    "version": 1,
+    "flow": [
+      {"id": "n_open", "type": "open", "title": "打开淘宝首页", "url": "https://www.taobao.com/", "wait_until": "domcontentloaded", "timeout_ms": 25000, "wait_after_ms": 1000},
+      {"id": "n_login", "type": "login", "title": "登录（手动登录并保存会话）", "timeout_ms": 300000},
+      {"id": "n_wait", "type": "wait", "title": "等待页面稳定", "mode": "delay", "ms": 1000}
+    ]
+  },
+  "settings": {"headless": true, "default_timeout_ms": 15000, "action_delay_ms": 500, "subtables": {}, "dedup": {"main": []}}
+}

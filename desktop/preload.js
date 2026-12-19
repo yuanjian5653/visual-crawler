@@ -1,0 +1,39 @@
+// 桌面外壳桥接：仅暴露有限能力给编辑器页面
+const { contextBridge, ipcRenderer } = require('electron');
+
+function argValue(name, fallback) {
+  const prefix = '--' + name + '=';
+  const hit = (process.argv || []).find((a) => String(a).startsWith(prefix));
+  return hit ? String(hit).slice(prefix.length) : fallback;
+}
+
+function sub(channel, cb) {
+  const fn = (_e, data) => { try { cb(data); } catch (err) { /* ignore */ } };
+  ipcRenderer.on(channel, fn);
+  return () => ipcRenderer.removeListener(channel, fn);
+}
+
+const desktop = {
+  enabled: true,
+  backendUrl: argValue('wb-backend-url', 'http://127.0.0.1:8000'),
+  cdpUrl: argValue('wb-cdp-url', 'http://127.0.0.1:9223'),
+  ensureView: () => ipcRenderer.invoke('wb:ensure-view'),
+  setBounds: (rect) => ipcRenderer.send('wb:set-bounds', rect),
+  showView: () => ipcRenderer.send('wb:show-view'),
+  hideView: () => ipcRenderer.send('wb:hide-view'),
+  goto: (url) => ipcRenderer.invoke('wb:goto', url),
+  back: () => ipcRenderer.invoke('wb:back'),
+  reload: () => ipcRenderer.invoke('wb:reload'),
+  onNav: (cb) => sub('wb:nav', cb),
+  // ---- 多标签内嵌视图 ----
+  tabs: () => ipcRenderer.invoke('wb:tabs-list'),
+  newTab: (url) => ipcRenderer.invoke('wb:tab-new', url || ''),
+  activateTab: (id) => ipcRenderer.invoke('wb:tab-activate', id),
+  closeTab: (id) => ipcRenderer.invoke('wb:tab-close', id),
+  onTabs: (cb) => sub('wb:tabs', cb),
+  // ---- 选点模式键盘导航（页面内截获方向键 / Enter / Esc 转交 UI）----
+  setPickKeys: (on) => ipcRenderer.send('wb:set-pick-keys', !!on),
+  onPickKey: (cb) => sub('wb:pick-key', cb),
+};
+
+contextBridge.exposeInMainWorld('wbDesktop', desktop);
