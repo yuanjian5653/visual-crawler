@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
 from .browser.session import SCAN_JS
 from .flow import new_node_id

@@ -291,8 +291,8 @@ class EditorSession:
         self.login_future = fut
         try:
             await asyncio.wait_for(fut, timeout=600)
-        except asyncio.TimeoutError:
-            raise NodeError("登录等待超时（10 分钟）")
+        except TimeoutError:
+            raise NodeError("登录等待超时（10 分钟）") from None
         finally:
             self.login_future = None
             self.hub.event({"t": "login_prompt", "active": False, "node_id": node.get("id", "")})

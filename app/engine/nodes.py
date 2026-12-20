@@ -5,12 +5,12 @@ import asyncio
 import contextlib
 import hashlib
 import time
-
 from urllib.parse import urljoin
 
 from .. import db
 from .errors import NodeError, StopAfter, StopRun
 from .formatters import apply_format
+
 
 # ---------------- 通用工具 ----------------
 def _settings_timeout(ctx, node=None, default=None):
@@ -39,7 +39,7 @@ async def _sleep_ms(ms, ctx=None):
         try:
             await asyncio.wait_for(ctx.stop_event.wait(), timeout=seconds)
             raise StopRun()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return
     await asyncio.sleep(seconds)
 
@@ -76,7 +76,7 @@ def _locator(ctx, target: dict, use_nth: bool = True):
             try:
                 scope = scope.frame_locator(fs)
             except Exception as exc:  # noqa: BLE001
-                raise NodeError(f"iframe 选择器无效：{fs}（{_short(exc)}）")
+                raise NodeError(f"iframe 选择器无效：{fs}（{_short(exc)}）") from exc
     if st == "xpath":
         scoped_locator = False
         try:
@@ -136,7 +136,7 @@ async def h_open(interp, node):
         if _is_timeout(exc):
             ctx.log(f"打开网页等待超时（{wait_until}），继续后续步骤：{url}", "warn", node.get("id", ""))
         else:
-            raise NodeError(f"打开网页失败：{_short(exc)}")
+            raise NodeError(f"打开网页失败：{_short(exc)}") from exc
     await _sleep_ms(node.get("wait_after_ms", 0), ctx)
     ctx.log(f"已打开：{ctx.page.url}", "info", node.get("id", ""))
 
@@ -154,7 +154,7 @@ async def h_wait(interp, node):
                 sel = (node.get("target") or {}).get("selector", "")
                 ctx.log(f"等待元素未出现（{timeout}ms，optional 继续）：{sel}", "warn", node.get("id", ""))
                 return
-            raise NodeError(f"等待元素出现超时（{timeout}ms）：{_short(exc)}")
+            raise NodeError(f"等待元素出现超时（{timeout}ms）：{_short(exc)}") from exc
     else:
         await _sleep_ms(node.get("ms", 1000), ctx)
 
@@ -174,7 +174,7 @@ async def h_click(interp, node):
                 " return !!(a && String(a.getAttribute('target') || '').toLowerCase() === '_blank'); }"
             ))
     except Exception as exc:
-        raise NodeError(f"点击失败：{_short(exc)}")
+        raise NodeError(f"点击失败：{_short(exc)}") from exc
     # 点击可能打开新标签页（target=_blank 或 JS window.open）：
     # 先在点击前挂上 popup 事件监听（事件式等待，比轮询更可靠，冷启动慢的弹窗也不会漏接），
     # 点击后再统一接管（adopt_pending_popups 同时扫事件队列与 context.pages）。
@@ -194,7 +194,7 @@ async def h_click(interp, node):
     except Exception as exc:
         if popup_task is not None:
             popup_task.cancel()
-        raise NodeError(f"点击失败：{_short(exc)}")
+        raise NodeError(f"点击失败：{_short(exc)}") from exc
     if popup_task is not None:
         with contextlib.suppress(Exception):
             await popup_task
@@ -234,7 +234,7 @@ async def h_input(interp, node):
         if node.get("press_enter"):
             await loc.press("Enter")
     except Exception as exc:
-        raise NodeError(f"输入文本失败：{_short(exc)}")
+        raise NodeError(f"输入文本失败：{_short(exc)}") from exc
 
 
 async def h_scroll(interp, node):
@@ -249,7 +249,7 @@ async def h_scroll(interp, node):
         try:
             await loc.wait_for(state="visible", timeout=_settings_timeout(ctx, node))
         except Exception as exc:
-            raise NodeError(f"滚动容器不可见：{_short(exc)}")
+            raise NodeError(f"滚动容器不可见：{_short(exc)}") from exc
         js = """(el, mode) => {
             if (mode === 'bottom') { el.scrollTop = el.scrollHeight; }
             else { el.scrollTop += Math.max(100, Math.round(el.clientHeight * 0.88)); }
@@ -259,7 +259,7 @@ async def h_scroll(interp, node):
             try:
                 await loc.evaluate(js, "bottom" if mode == "bottom" else "screen")
             except Exception as exc:
-                raise NodeError(f"滚动容器失败：{_short(exc)}")
+                raise NodeError(f"滚动容器失败：{_short(exc)}") from exc
             if i < times - 1:
                 await _sleep_ms(interval, ctx)
         return
@@ -271,7 +271,7 @@ async def h_scroll(interp, node):
         try:
             await ctx.page.evaluate(js, "bottom" if mode == "bottom" else "screen")
         except Exception as exc:
-            raise NodeError(f"滚动页面失败：{_short(exc)}")
+            raise NodeError(f"滚动页面失败：{_short(exc)}") from exc
         if i < times - 1:
             await _sleep_ms(interval, ctx)
 
@@ -281,7 +281,7 @@ async def h_back(interp, node):
     try:
         await ctx.session.back()
     except Exception as exc:
-        raise NodeError(f"返回上一页失败：{_short(exc)}")
+        raise NodeError(f"返回上一页失败：{_short(exc)}") from exc
     await asyncio.sleep(0.25)
 
 
@@ -310,7 +310,7 @@ async def h_loop_list(interp, node):
     try:
         count = await loc_all.count()
     except Exception as exc:
-        raise NodeError(f"列表循环：查找列表项失败：{_short(exc)}")
+        raise NodeError(f"列表循环：查找列表项失败：{_short(exc)}") from exc
     if count <= 0:
         ctx.log(f"列表循环：未找到列表项（{node.get('items', {}).get('selector', '')}），跳过", "warn", node.get("id", ""))
         return

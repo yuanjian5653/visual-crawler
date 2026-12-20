@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import db
-from .api_editor import router as editor_router, ws_router
+from .api_editor import router as editor_router
+from .api_editor import ws_router
 from .api_misc import router as misc_router
 from .api_runs import router as runs_router
 from .api_tasks import router as tasks_router

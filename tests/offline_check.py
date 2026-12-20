@@ -300,16 +300,28 @@ def main():
     d_task = db.create_task("去重任务", "", dedup_flow, dedup_set)
     d_run1 = db.create_run(d_task["id"], dedup_flow, dedup_set)
     c1 = DummyCtx(flow=dedup_flow, settings=dedup_set, run_id=d_run1["id"], task_id=d_task["id"])
-    c1.begin_row(); c1.add_main_values("main", {"title": "A", "link": "u/a"}); c1.end_row()
-    c1.begin_row(); c1.add_main_values("main", {"title": "A2", "link": "u/a"}); c1.end_row()
-    c1.begin_row(); c1.add_main_values("main", {"title": "B", "link": "u/b"}); c1.end_row()
-    c1.begin_row(); c1.add_main_values("main", {"title": "空键", "link": ""}); c1.end_row()
+    c1.begin_row()
+    c1.add_main_values("main", {"title": "A", "link": "u/a"})
+    c1.end_row()
+    c1.begin_row()
+    c1.add_main_values("main", {"title": "A2", "link": "u/a"})
+    c1.end_row()
+    c1.begin_row()
+    c1.add_main_values("main", {"title": "B", "link": "u/b"})
+    c1.end_row()
+    c1.begin_row()
+    c1.add_main_values("main", {"title": "空键", "link": ""})
+    c1.end_row()
     c1.finalize()
     check("跨运行去重：首次运行正常落库（同 run 内去重）", [i["data"]["title"] for i in db.all_items(d_run1["id"])] == ["A", "B", "空键"], str([i["data"]["title"] for i in db.all_items(d_run1["id"])]))
     d_run2 = db.create_run(d_task["id"], dedup_flow, dedup_set)
     c2 = DummyCtx(flow=dedup_flow, settings=dedup_set, run_id=d_run2["id"], task_id=d_task["id"])
-    c2.begin_row(); c2.add_main_values("main", {"title": "A-re", "link": "u/a"}); c2.end_row()
-    c2.begin_row(); c2.add_main_values("main", {"title": "C", "link": "u/c"}); c2.end_row()
+    c2.begin_row()
+    c2.add_main_values("main", {"title": "A-re", "link": "u/a"})
+    c2.end_row()
+    c2.begin_row()
+    c2.add_main_values("main", {"title": "C", "link": "u/c"})
+    c2.end_row()
     c2.finalize()
     check("跨运行去重：历史已采键跳过、新键写入", [i["data"]["title"] for i in db.all_items(d_run2["id"])] == ["C"], str([i["data"]["title"] for i in db.all_items(d_run2["id"])]))
     db.delete_task(d_task["id"])
@@ -340,8 +352,8 @@ def main():
     db.add_log(rid, "info", "hello", "n1")
     db.add_log(rid, "error", "boom", "n2")
     logs = db.get_logs(rid)
-    check("日志写入/读取", len(logs) >= 3 and logs[-1]["level"] == "error" and logs[-1]["message"] == "boom", str([l["message"] for l in logs]))
-    check("日志增量 after_id", [l["message"] for l in db.get_logs(rid, after_id=logs[-2]["id"])] == ["boom"])
+    check("日志写入/读取", len(logs) >= 3 and logs[-1]["level"] == "error" and logs[-1]["message"] == "boom", str([log["message"] for log in logs]))
+    check("日志增量 after_id", [log["message"] for log in db.get_logs(rid, after_id=logs[-2]["id"])] == ["boom"])
     shot_path = TMP_DIR / "s.png"
     shot_path.write_bytes(b"\x89PNG\r\n\x1a\n")
     sid = db.add_shot(rid, "n2", "fail", str(shot_path))
@@ -385,6 +397,7 @@ def main():
     # ---------------- 引擎逻辑修复回归 ----------------
     section("引擎逻辑：StopAfter 传播 / 翻页每页成行 / 孤立运行清理")
     import asyncio as _asyncio  # noqa: E402
+
     from app.engine import nodes as _nodes_mod  # noqa: E402
     from app.engine.errors import StopRun as _StopRun  # noqa: E402
     from app.engine.interpreter import FlowInterpreter  # noqa: E402
@@ -525,6 +538,7 @@ def main():
     # ---------------- REST API ----------------
     section("REST API（TestClient）")
     from fastapi.testclient import TestClient
+
     from app.main import app
 
     with TestClient(app) as client:
@@ -636,8 +650,8 @@ def main():
     icon = ROOT / "desktop" / "build" / "icon.ico"
     check("应用图标 desktop/build/icon.ico 存在", icon.exists() and icon.stat().st_size > 1000 and icon.read_bytes()[:4] == b"\x00\x00\x01\x00")
     check("PyInstaller 配置与构建脚本存在",
-          (ROOT / "tools" / "wb_backend.spec").exists() and (ROOT / "tools" / "build_backend.js").exists())
-    spec_txt = (ROOT / "tools" / "wb_backend.spec").read_text(encoding="utf-8")
+          (ROOT / "scripts" / "wb_backend.spec").exists() and (ROOT / "scripts" / "build_backend.js").exists())
+    spec_txt = (ROOT / "scripts" / "wb_backend.spec").read_text(encoding="utf-8")
     check("wb_backend.spec 收集前端/模板/探测脚本资源",
           '"web"' in spec_txt and "app/templates" in spec_txt and "app/browser" in spec_txt and "pagination_dict.json" in spec_txt)
     check("desktop/main.js 支持打包资源根/内置后端候选/端口顺延/数据目录覆盖",
@@ -655,7 +669,6 @@ def main():
     interp_src = (ROOT / "app" / "engine" / "interpreter.py").read_text(encoding="utf-8")
     check("等待/重试延迟监听停止信号（_sleep_ms 接收 ctx）",
           "async def _sleep_ms(ms, ctx=None)" in nodes_src and "stop_event" in nodes_src and "_sleep_ms(retry_delay, ctx)" in interp_src)
-    import re as _re
     bare = [ln.strip() for ln in nodes_src.splitlines() if "await _sleep_ms(" in ln and "ctx" not in ln]
     check("引擎内所有 await _sleep_ms 调用均传入 ctx", not bare, bare[:3])
 

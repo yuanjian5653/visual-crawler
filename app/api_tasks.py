@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import db
-from .flow import new_node_id, normalize_settings, validate_task_payload
+from .flow import new_node_id, validate_task_payload
 
 router = APIRouter(prefix="/api", tags=["tasks"])
 

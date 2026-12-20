@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import copy
 import uuid
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 NODE_TYPES = ["open", "wait", "click", "input", "scroll", "login", "loop_list", "loop_page", "extract", "back"]
 LOOP_TYPES = ("loop_list", "loop_page")
@@ -225,7 +226,7 @@ def validate_flow(flow: Any, settings: Any) -> tuple[dict, dict, list[str]]:
     seen_keys: set[str] = set()
     subtable_keys: dict[str, list[dict]] = {}
 
-    for node, parent, depth in iter_nodes(norm_flow["flow"]):
+    for node, _parent, depth in iter_nodes(norm_flow["flow"]):
         nid = node.get("id")
         if not isinstance(nid, str) or not nid:
             errors.append(f"节点缺少 id：{node.get('title') or node.get('type')}")

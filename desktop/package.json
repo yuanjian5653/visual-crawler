@@ -6,9 +6,9 @@
   "private": true,
   "scripts": {
     "start": "node launch.js",
-    "build:backend": "node ../tools/build_backend.js",
+    "build:backend": "node ../scripts/build_backend.js",
     "dist": "electron-builder --win nsis",
-    "build": "node ../tools/build_backend.js && electron-builder --win nsis"
+    "build": "node ../scripts/build_backend.js && electron-builder --win nsis"
   },
   "devDependencies": {
     "electron": "^43.3.0",

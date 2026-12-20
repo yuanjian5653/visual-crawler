@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -98,7 +97,7 @@ async def api_editor_open(payload: OpenIn):
             attach_tab=payload.attach_tab,
         )
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(500, f"打开编辑器会话失败：{str(exc).splitlines()[0][:300]}")
+        raise HTTPException(500, f"打开编辑器会话失败：{str(exc).splitlines()[0][:300]}") from exc
     return {
         "session_id": es.sid, "task_id": es.task_id, "headed": es.headed,
         "url": es.session.page.url if es.session and es.session.page else "",
@@ -129,9 +128,9 @@ async def api_editor_goto(sid: str, payload: GotoIn):
     try:
         return await es.goto(payload.url)
     except ValueError as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(500, f"打开网页失败：{str(exc).splitlines()[0][:200]}")
+        raise HTTPException(500, f"打开网页失败：{str(exc).splitlines()[0][:200]}") from exc
 
 
 @router.post("/{sid}/reload")
@@ -185,7 +184,7 @@ async def api_editor_attach_tab(sid: str, payload: AttachTabIn):
     try:
         return await es.attach_tab(payload.cdp_url, payload.exclude, payload.tab_key)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(500, f"切换内嵌标签页失败：{str(exc).splitlines()[0][:200]}")
+        raise HTTPException(500, f"切换内嵌标签页失败：{str(exc).splitlines()[0][:200]}") from exc
 
 
 @router.post("/{sid}/autodetect")
@@ -194,7 +193,7 @@ async def api_editor_autodetect(sid: str):
     try:
         return await es.autodetect()
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(500, f"自动识别失败：{str(exc).splitlines()[0][:200]}")
+        raise HTTPException(500, f"自动识别失败：{str(exc).splitlines()[0][:200]}") from exc
 
 
 @router.post("/{sid}/debug")
@@ -203,7 +202,7 @@ async def api_editor_debug(sid: str, payload: DebugIn):
     try:
         return await es.debug_start(payload.task_id, payload.node_id, payload.mode)
     except (ValueError, RuntimeError) as exc:
-        raise HTTPException(400, str(exc))
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/{sid}/debug/stop")
@@ -218,7 +217,7 @@ async def api_editor_login_save(sid: str, payload: LoginSaveIn):
     try:
         return await es.save_login(payload.task_id, payload.node_id)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(500, f"保存登录会话失败：{str(exc).splitlines()[0][:200]}")
+        raise HTTPException(500, f"保存登录会话失败：{str(exc).splitlines()[0][:200]}") from exc
 
 
 @router.get("/{sid}/dom")
@@ -232,7 +231,7 @@ async def api_editor_headed(sid: str, payload: HeadedIn):
     try:
         return await es.set_headed(payload.value)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(500, f"切换有头/无头失败：{str(exc).splitlines()[0][:200]}")
+        raise HTTPException(500, f"切换有头/无头失败：{str(exc).splitlines()[0][:200]}") from exc
 
 
 @router.post("/{sid}/close")
