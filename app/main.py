@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
         pass
 
 
-app = FastAPI(title="网店数据采集器", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="织数 DataLoom", version="2.0.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -62,6 +62,14 @@ app.include_router(ws_router)
 
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+# 媒体采集文件（图片/视频/音频）：<数据目录>/media，供数据预览缩略图与浏览器访问
+try:
+    from .media import media_root
+
+    app.mount("/media", StaticFiles(directory=str(media_root()), check_dir=False), name="media")
+except Exception:  # 媒体目录不可创建时不影响主服务
+    pass
 
 
 @app.get("/")

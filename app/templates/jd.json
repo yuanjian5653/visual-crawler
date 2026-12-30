@@ -1,8 +1,8 @@
 {
  "key": "jd",
- "name": "京东 · 搜索→列表→详情+规格/评价（手机）",
+ "name": "京东 · 搜索「小米手机」→店铺筛选→详情+规格/评价",
  "platform": "jd.com",
- "description": "完整流程：打开京东首页 → 登录（保存会话后正式运行复用）→ 打开搜索结果页（默认关键词「手机」，改 URL 里的 keyword= 即可换词）→ 翻页循环（默认最多 5 页）→ 循环本页商品：提取名称/价格/链接/主图/店铺/销量到主表 → 点击商品在新标签打开详情页：提取详情名称/价格/主图/店铺、规格选项子表与热门评价子表 → 关闭详情页返回列表。京东搜索受登录与风控影响：请先选中「登录」节点调试运行并完成登录保存会话，再正式运行；若京东改版导致选择器失效，可选中节点用「选取」重新点选后保存。",
+ "description": "完整流程：打开京东首页 → 登录（保存会话后正式运行复用）→ 打开「小米手机」搜索结果页 → 翻页循环（默认最多 5 页）→ 滚动到本页底部触发商品懒加载（新版每页 60 个卡片）→ 循环本页商品卡片：提取名称/价格/SKU/链接/主图/店铺/销量到主表 → 店铺筛选：只保留店铺名包含「小米京东自营旗舰店」或「小米官方旗舰店」的商品（未命中则跳过本项，不提取也不保存）→ 点击商品标题在新标签打开详情页：提取详情名称/价格/主图/店铺、规格选项子表与热门评价子表 → 关闭详情页返回列表。选择器同时兼容 2026 新版京东搜索页（div.plugin_goodsCardWrapper 卡片 + SPA 分页）与旧版列表页；京东搜索受登录与风控影响：请先选中「登录」节点调试运行并完成登录保存会话，再正式运行。",
  "available": true,
  "skeleton": false,
  "flow": {
@@ -26,8 +26,8 @@
    {
     "id": "jd_open_search",
     "type": "open",
-    "title": "打开搜索结果页（改关键词：替换 URL 里的 keyword=，手机=%E6%89%8B%E6%9C%BA）",
-    "url": "https://search.jd.com/Search?keyword=%E6%89%8B%E6%9C%BA&enc=utf-8",
+    "title": "打开搜索结果页（搜索：小米手机）",
+    "url": "https://search.jd.com/Search?keyword=%E5%B0%8F%E7%B1%B3%E6%89%8B%E6%9C%BA&enc=utf-8",
     "wait_until": "domcontentloaded",
     "timeout_ms": 30000,
     "wait_after_ms": 1500
@@ -39,7 +39,7 @@
     "mode": "element",
     "target": {
      "selector_type": "css",
-     "selector": "#J_goodsList li.gl-item",
+     "selector": "#J_goodsList li.gl-item, div.plugin_goodsCardWrapper",
      "nth": 0,
      "within": "page"
     },
@@ -52,22 +52,38 @@
     "mode": "click_next",
     "next": {
      "selector_type": "css",
-     "selector": "#J_bottomPage .pn-next, .pn-next",
+     "selector": "#J_bottomPage .pn-next, .pn-next, div[class*=\"pagination_next\"]",
      "nth": 0,
      "within": "page"
     },
     "max_pages": 5,
-    "wait_after_click_ms": 1800,
+    "wait_after_click_ms": 2000,
     "wait_load_ms": 15000,
     "stop_if_repeat": true,
     "children": [
+     {
+      "id": "jd_scroll_list",
+      "type": "scroll",
+      "title": "滚动到本页底部，触发商品卡片懒加载（新版每页 30→60 个）",
+      "scope": "page",
+      "mode": "bottom",
+      "interval_ms": 400,
+      "times": 1
+     },
+     {
+      "id": "jd_wait_list_loaded",
+      "type": "wait",
+      "title": "等待懒加载与价格渲染完成（最多 3 秒）",
+      "mode": "delay",
+      "ms": 3000
+     },
      {
       "id": "jd_prod_loop",
       "type": "loop_list",
       "title": "循环本页商品",
       "items": {
        "selector_type": "css",
-       "selector": "#J_goodsList li.gl-item",
+       "selector": "#J_goodsList li.gl-item, div.plugin_goodsCardWrapper",
        "nth": 0,
        "within": "page"
       },
@@ -86,7 +102,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".p-name em",
+           "selector": ".p-name em, div[class*=\"goods_title_container\"] span[title]",
            "nth": 0,
            "within": "loop_item"
           },
@@ -102,26 +118,51 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".p-price i",
+           "selector": ".p-price i, span[class*=\"_price_\"]",
            "nth": 0,
            "within": "loop_item"
           },
           "format": [
            {
-            "op": "collapse_space"
+            "op": "regex",
+            "pattern": "\\s+",
+            "replacement": ""
            }
           ]
          },
          {
-          "key": "link",
-          "name": "商品链接",
-          "mode": "href",
+          "key": "sku",
+          "name": "SKU",
+          "mode": "attr",
+          "attr": "data-sku",
           "target": {
            "selector_type": "css",
-           "selector": ".p-name a",
+           "selector": ":scope",
            "nth": 0,
            "within": "loop_item"
           }
+         },
+         {
+          "key": "link",
+          "name": "商品链接",
+          "mode": "attr",
+          "attr": "data-sku",
+          "target": {
+           "selector_type": "css",
+           "selector": ":scope",
+           "nth": 0,
+           "within": "loop_item"
+          },
+          "format": [
+           {
+            "op": "prefix",
+            "text": "https://item.jd.com/"
+           },
+           {
+            "op": "suffix",
+            "text": ".html"
+           }
+          ]
          },
          {
           "key": "image",
@@ -130,10 +171,17 @@
           "attr": "src",
           "target": {
            "selector_type": "css",
-           "selector": ".p-img img",
+           "selector": ".p-img img, div[class*=\"bannerPicBox\"] img",
            "nth": 0,
            "within": "loop_item"
-          }
+          },
+          "format": [
+           {
+            "op": "regex",
+            "pattern": "^//",
+            "replacement": "https://"
+           }
+          ]
          },
          {
           "key": "shop",
@@ -141,7 +189,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".p-shop .curr-shop, .p-shop a",
+           "selector": ".p-shop .curr-shop, .p-shop a, .p-shopnum a, span[class*=\"_name_\"]",
            "nth": 0,
            "within": "loop_item"
           },
@@ -157,7 +205,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".p-commit strong",
+           "selector": ".p-commit strong, [class*=\"goods_volume\"]",
            "nth": 0,
            "within": "loop_item"
           },
@@ -170,16 +218,43 @@
         ]
        },
        {
+        "id": "jd_filter_shop",
+        "type": "filter",
+        "title": "店铺筛选：只保留小米京东自营旗舰店 / 小米官方旗舰店",
+        "source": {
+         "mode": "text",
+         "target": {
+          "selector_type": "css",
+          "selector": ".p-shop .curr-shop, .p-shop a, .p-shopnum a, span[class*=\"_name_\"]",
+          "nth": 0,
+          "within": "loop_item"
+         },
+         "format": [
+          {
+           "op": "collapse_space"
+          }
+         ]
+        },
+        "match": {
+         "op": "contains_any",
+         "values": [
+          "小米京东自营旗舰店",
+          "小米官方旗舰店"
+         ]
+        },
+        "on_mismatch": "skip_iteration"
+       },
+       {
         "id": "jd_click_prod",
         "type": "click",
         "title": "点击商品 → 新标签进入详情页",
         "target": {
          "selector_type": "css",
-         "selector": ".p-name a",
+         "selector": ".p-name a, div[class*=\"goods_title_container\"] span[title]",
          "nth": 0,
          "within": "loop_item"
         },
-        "popup_wait_ms": 6000
+        "popup_wait_ms": 8000
        },
        {
         "id": "jd_wait_detail",
@@ -188,11 +263,11 @@
         "mode": "element",
         "target": {
          "selector_type": "css",
-         "selector": ".sku-name",
+         "selector": ".page-right-skuname .sku-title-name, .sku-name",
          "nth": 0,
          "within": "page"
         },
-        "timeout_ms": 15000
+        "timeout_ms": 20000
        },
        {
         "id": "jd_ext_detail",
@@ -206,7 +281,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".sku-name",
+           "selector": ".sku-title-name, .sku-name",
            "nth": 0,
            "within": "page"
           },
@@ -222,7 +297,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".summary-price .p-price .price, .p-price .price",
+           "selector": ".product-price--value, .summary-price .p-price .price, .p-price .price",
            "nth": 0,
            "within": "page"
           },
@@ -250,7 +325,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": "#popbox .mt h3 a, .J-hove-wrap .name a",
+           "selector": ".top-shop-info .top-name, #popbox .mt h3 a, .J-hove-wrap .name a",
            "nth": 0,
            "within": "page"
           },
@@ -269,7 +344,7 @@
         "table": "sku_options",
         "repeat": {
          "selector_type": "css",
-         "selector": "#choose-attrs .li",
+         "selector": ".specification-group, #choose-attrs .li",
          "nth": 0,
          "within": "page",
          "max_items": 12
@@ -281,7 +356,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".dt",
+           "selector": ".specification-group-label, .dt",
            "nth": 0,
            "within": "repeat_item"
           },
@@ -302,7 +377,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".dd",
+           "selector": ".specification-group-content, .dd",
            "nth": 0,
            "within": "repeat_item"
           },
@@ -311,6 +386,9 @@
             "op": "regex",
             "pattern": "\\s*\\n\\s*",
             "replacement": "、"
+           },
+           {
+            "op": "collapse_space"
            }
           ]
          }
@@ -322,8 +400,8 @@
         "title": "向下滚动触发评价区加载",
         "scope": "page",
         "mode": "screen",
-        "interval_ms": 350,
-        "times": 4
+        "interval_ms": 300,
+        "times": 6
        },
        {
         "id": "jd_wait_comments",
@@ -332,7 +410,7 @@
         "mode": "element",
         "target": {
          "selector_type": "css",
-         "selector": "#comment .comment-item, .comment-item",
+         "selector": "#comment-root ul.list > li.item, #comment .comment-item, .comment-item",
          "nth": 0,
          "within": "page"
         },
@@ -346,7 +424,7 @@
         "table": "reviews",
         "repeat": {
          "selector_type": "css",
-         "selector": "#comment .comment-item, .comment-item",
+         "selector": "#comment-root ul.list > li.item, #comment .comment-item, .comment-item",
          "nth": 0,
          "within": "page",
          "max_items": 5
@@ -358,7 +436,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".u-name, .user-info .name",
+           "selector": ".nickname, .u-name, .user-info .name",
            "nth": 0,
            "within": "repeat_item"
           },
@@ -374,7 +452,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".order-info .date-buy, .date-buy",
+           "selector": ".date-buy, .order-info .date-buy",
            "nth": 0,
            "within": "repeat_item"
           },
@@ -390,7 +468,7 @@
           "mode": "text",
           "target": {
            "selector_type": "css",
-           "selector": ".comment-con",
+           "selector": ".info, .comment-con",
            "nth": 0,
            "within": "repeat_item"
           },

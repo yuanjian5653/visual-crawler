@@ -3,7 +3,7 @@
 // - 用多个 WebContentsView 实现多标签内嵌浏览器（原生 Chromium 渲染，不走投屏）
 // - 每个标签写入唯一标记（window.name / window.__wbTabKey），Python 后端 Playwright 经 CDP 按标记接入当前标签
 // - 选点模式下截获方向键 / Enter / Esc 转交 UI，实现桌面模式的键盘导航
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, Tray, Menu, Notification, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -17,15 +17,27 @@ const BACKEND_PORT = Number(process.env.WB_BACKEND_PORT || 8000);
 const CDP_PORT = Number(process.env.WB_CDP_PORT || 9223);
 let backendPort = BACKEND_PORT;
 let UI_URL = `http://127.0.0.1:${backendPort}`;
-// 打包后用户数据放到 %APPDATA%\\VisualCrawlerDesktop（安装目录只读，数据库/登录态/日志都写这里）
+// 打包后用户数据放到 %APPDATA%\\DataLoom（安装目录只读，数据库/登录态/日志都写这里）
+// 兼容旧版本数据目录：新目录尚不存在而旧目录存在时沿用旧目录，升级不丢任务与登录态
 // WB_USER_DATA 可覆盖用户数据目录（便携/测试用）；若目标位置不可写（权限/只读/磁盘），回退到系统临时目录保证能启动
+const APP_NAME = 'DataLoom';
+const LEGACY_USER_DATA = 'VisualCrawlerDesktop';
+function defaultPackagedUserData() {
+  const base = app.getPath('appData');
+  const next = path.join(base, APP_NAME);
+  const legacy = path.join(base, LEGACY_USER_DATA);
+  try {
+    if (!fs.existsSync(next) && fs.existsSync(legacy)) return legacy;
+  } catch (e) { /* ignore */ }
+  return next;
+}
 let USER_DATA_DIR = process.env.WB_USER_DATA || (IS_PACKAGED
-  ? path.join(app.getPath('appData'), 'VisualCrawlerDesktop')
+  ? defaultPackagedUserData()
   : path.join(__dirname, '.user-data'));
 try { fs.mkdirSync(USER_DATA_DIR, { recursive: true }); } catch (e) { /* 下面检查可写性 */ }
 if (!fs.existsSync(USER_DATA_DIR)) {
   try {
-    const fallback = path.join(os.tmpdir(), 'VisualCrawlerDesktop');
+    const fallback = path.join(os.tmpdir(), APP_NAME);
     fs.mkdirSync(fallback, { recursive: true });
     console.error('[shell] 用户数据目录不可写：' + USER_DATA_DIR + '，改用：' + fallback);
     USER_DATA_DIR = fallback;
@@ -35,6 +47,7 @@ if (!fs.existsSync(USER_DATA_DIR)) {
 }
 const DATA_DIR = IS_PACKAGED || process.env.WB_USER_DATA ? path.join(USER_DATA_DIR, 'data') : path.join(ROOT, 'data');
 const BACKEND_LOG = IS_PACKAGED || process.env.WB_USER_DATA ? path.join(USER_DATA_DIR, 'backend.log') : path.join(__dirname, '.backend.log');
+const PREFS_FILE = path.join(USER_DATA_DIR, 'desktop-prefs.json');
 const TARGET_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 const TARGET_PLACEHOLDER = 'data:text/html;charset=utf-8,' + encodeURIComponent(
   '<!doctype html><meta charset="utf-8"><title>新标签页</title>'
@@ -55,6 +68,57 @@ if (!hasSingleInstanceLock) {
 
 let mainWin = null;
 let backendChild = null;
+let tray = null;
+let prefs = { minimizeToTray: true, notify: true, notifySilent: false };
+try {
+  const raw = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8'));
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.minimizeToTray === 'boolean') prefs.minimizeToTray = raw.minimizeToTray;
+    if (typeof raw.notify === 'boolean') prefs.notify = raw.notify;
+    if (typeof raw.notifySilent === 'boolean') prefs.notifySilent = raw.notifySilent;
+  }
+} catch (e) { /* 首次运行无偏好文件 */ }
+function savePrefs() {
+  try { fs.writeFileSync(PREFS_FILE, JSON.stringify(prefs, null, 2), 'utf8'); } catch (e) { /* ignore */ }
+}
+function appIconPath() {
+  const cands = [
+    path.join(__dirname, 'build', 'icon.png'),
+    path.join(process.resourcesPath || '', 'icon.png'),
+    path.join(__dirname, 'icon.png'),
+  ];
+  for (const p of cands) {
+    try { if (p && fs.existsSync(p)) return p; } catch (e) { /* ignore */ }
+  }
+  return '';
+}
+function showMainWindow() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  try {
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
+    mainWin.focus();
+  } catch (e) { /* ignore */ }
+}
+function createTray() {
+  if (tray) return;
+  const iconPath = appIconPath();
+  if (!iconPath) return;
+  try {
+    let img = nativeImage.createFromPath(iconPath);
+    if (img.isEmpty()) return;
+    img = img.resize({ width: 16, height: 16 });
+    tray = new Tray(img);
+    tray.setToolTip('织数 DataLoom');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示主窗口', click: showMainWindow },
+      { type: 'separator' },
+      { label: '退出', click: () => { app.isQuitting = true; app.quit(); } },
+    ]));
+    tray.on('click', showMainWindow);
+    tray.on('double-click', showMainWindow);
+  } catch (e) { tray = null; }
+}
 
 // ---------------- 多标签状态 ----------------
 const tabs = []; // { id, key, view, wc, title, url, loading }
@@ -273,7 +337,7 @@ function updateTabInfo(tab) {
   } catch (e) { /* ignore */ }
 }
 
-function applyBounds() {
+function applyBounds(force = false) {
   const t = activeTab();
   if (!t || !lastBounds || !mainWin || mainWin.isDestroyed()) return;
   const [cw, ch] = mainWin.getContentSize();
@@ -281,6 +345,9 @@ function applyBounds() {
   const y = Math.max(0, Math.min(ch, Math.round(lastBounds.y || 0)));
   const width = Math.max(1, Math.min(cw - x, Math.round(lastBounds.width || 1)));
   const height = Math.max(1, Math.min(ch - y, Math.round(lastBounds.height || 1)));
+  const key = x + ',' + y + ',' + width + ',' + height;
+  if (!force && t._lastBoundsKey === key) return;
+  t._lastBoundsKey = key;
   try { t.view.setBounds({ x, y, width, height }); } catch (e) { /* ignore */ }
   if (t.lastFitWidth !== width) {
     t.lastFitWidth = width;
@@ -335,24 +402,44 @@ function measureFit(tab, delay = 420) {
   }, delay);
 }
 
+function hideAttachedView() {
+  // 只隐藏不卸载：再次显示时无需重新 addChildView，避免原生视图重新挂载造成的黑闪
+  for (const t of tabs) {
+    try { t.view.setVisible(false); } catch (e) { /* ignore */ }
+  }
+}
+
 function detachAllViews() {
   if (!mainWin || mainWin.isDestroyed()) return;
   attachedTabId = null;
   for (const t of tabs) {
+    try { t.view.setVisible(false); } catch (e) { /* ignore */ }
     try { mainWin.contentView.removeChildView(t.view); } catch (e) { /* ignore */ }
   }
 }
 
 function showActiveView() {
   if (!mainWin || mainWin.isDestroyed()) return;
-  if (viewHold > 0) { detachAllViews(); return; }
+  if (viewHold > 0) { hideAttachedView(); return; }
   const t = activeTab();
   if (!t) return;
-  // 先全部移除再挂当前标签，保证原生视图始终在最上层
-  detachAllViews();
+  if (attachedTabId === t.id) {
+    // 同一标签：仅恢复可见与边界，不重排 DOM，不触发闪屏
+    try { t.view.setVisible(true); } catch (e) { /* ignore */ }
+    applyBounds();
+    return;
+  }
+  const prevTab = tabs.find((x) => x.id === attachedTabId) || null;
+  if (prevTab) { try { prevTab.view.setVisible(false); } catch (e) { /* ignore */ } }
+  // 先显示新视图并挂到最上层，再移除旧视图：整个过程没有空白帧
+  t._lastBoundsKey = '';
+  try { t.view.setVisible(true); } catch (e) { /* ignore */ }
   try { mainWin.contentView.addChildView(t.view); } catch (e) { /* ignore */ }
   attachedTabId = t.id;
   applyBounds();
+  if (prevTab && prevTab !== t) {
+    try { mainWin.contentView.removeChildView(prevTab.view); } catch (e) { /* ignore */ }
+  }
 }
 
 function createTab(rawUrl, opts = {}) {
@@ -414,8 +501,10 @@ function closeTab(id) {
   const [tab] = tabs.splice(idx, 1);
   if (tab._fitTimer) { clearTimeout(tab._fitTimer); tab._fitTimer = null; }
   if (mainWin && !mainWin.isDestroyed()) {
+    try { tab.view.setVisible(false); } catch (e) { /* ignore */ }
     try { mainWin.contentView.removeChildView(tab.view); } catch (e) { /* ignore */ }
   }
+  if (attachedTabId === id) attachedTabId = null;
   try { tab.wc.close(); } catch (e) { /* ignore */ }
   if (activeTabId === id) {
     activeTabId = null;
@@ -458,7 +547,7 @@ function createWindow() {
     height: 940,
     minWidth: 1180,
     minHeight: 760,
-    title: '网店数据采集器 · 桌面原型（内嵌 Chromium）',
+    title: '织数 DataLoom',
     backgroundColor: '#F4F1EA',
     autoHideMenuBar: true,
     webPreferences: {
@@ -486,12 +575,18 @@ function createWindow() {
     if (isMainFrame && !isInPlace) {
       viewHold = 0;
       if (viewVisible) {
-        detachAllViews();
+        hideAttachedView();
         viewVisible = false;
       }
     }
   });
   mainWin.loadURL(UI_URL + '/#/tasks');
+  // 最小化到托盘：默认开启；可从渲染层通过 wb:set-pref 调整
+  mainWin.on('minimize', () => {
+    if (prefs.minimizeToTray !== false && tray) {
+      setTimeout(() => { try { if (mainWin && !mainWin.isDestroyed()) mainWin.hide(); } catch (e) { /* ignore */ } }, 0);
+    }
+  });
   mainWin.on('closed', () => {
     mainWin = null;
     viewVisible = false;
@@ -545,7 +640,10 @@ function registerIpc() {
 
   ipcMain.on('wb:set-bounds', (_e, rect) => {
     if (!rect) return;
-    lastBounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    const nx = Math.round(rect.x || 0), ny = Math.round(rect.y || 0);
+    const nw = Math.round(rect.width || 1), nh = Math.round(rect.height || 1);
+    if (lastBounds && lastBounds.x === nx && lastBounds.y === ny && lastBounds.width === nw && lastBounds.height === nh) return;
+    lastBounds = { x: nx, y: ny, width: nw, height: nh };
     if (viewVisible) applyBounds();
   });
 
@@ -558,7 +656,7 @@ function registerIpc() {
 
   ipcMain.on('wb:hide-view', () => {
     if (!mainWin || mainWin.isDestroyed()) return;
-    detachAllViews();
+    hideAttachedView();
     viewVisible = false;
   });
 
@@ -567,7 +665,7 @@ function registerIpc() {
     viewHold = Math.max(0, viewHold + (on ? 1 : -1));
     if (!mainWin || mainWin.isDestroyed()) return;
     if (viewHold > 0) {
-      detachAllViews();
+      hideAttachedView();
     } else if (viewVisible) {
       showActiveView();
     }
@@ -610,6 +708,33 @@ function registerIpc() {
     if (!t) return { ok: false };
     try { t.wc.reload(); return { ok: true }; } catch (e) { return { ok: false }; }
   });
+
+  ipcMain.handle('wb:get-prefs', () => ({ ...prefs }));
+  ipcMain.handle('wb:set-pref', (_e, patch) => {
+    if (patch && typeof patch === 'object') {
+      if (typeof patch.minimizeToTray === 'boolean') prefs.minimizeToTray = patch.minimizeToTray;
+      if (typeof patch.notify === 'boolean') prefs.notify = patch.notify;
+      if (typeof patch.notifySilent === 'boolean') prefs.notifySilent = patch.notifySilent;
+      savePrefs();
+    }
+    return { ...prefs };
+  });
+  ipcMain.handle('wb:notify', (_e, payload) => {
+    if (!Notification || !Notification.isSupported()) return { ok: false };
+    if (prefs.notify === false) return { ok: false, muted: true };
+    const p = (payload && typeof payload === 'object') ? payload : {};
+    try {
+      const n = new Notification({
+        title: String(p.title || '织数 DataLoom'),
+        body: String(p.body || ''),
+        silent: !!(prefs.notifySilent || p.silent),
+        icon: appIconPath() || undefined,
+      });
+      n.on('click', () => showMainWindow());
+      n.show();
+      return { ok: true };
+    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  });
 }
 
 app.on('second-instance', () => {
@@ -626,11 +751,17 @@ app.whenReady().then(async () => {
     await ensureBackend();
   } catch (e) {
     console.error(e);
-    try { dialog.showErrorBox('网店数据采集器启动失败', String((e && e.message) || e)); } catch (err) { /* ignore */ }
+    try { dialog.showErrorBox('织数 DataLoom 启动失败', String((e && e.message) || e)); } catch (err) { /* ignore */ }
     app.quit();
     return;
   }
   createWindow();
+  createTray();
+});
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
+  try { if (tray) { tray.destroy(); tray = null; } } catch (e) { /* ignore */ }
 });
 
 app.on('window-all-closed', () => {

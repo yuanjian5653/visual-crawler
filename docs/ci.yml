@@ -49,7 +49,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Check JS syntax
+      - name: Check JS syntax (ESM frontend)
         run: |
-          find web desktop scripts -name '*.js' -not -path '*/node_modules/*' -print0 \
-            | xargs -0 -n1 node --check
+          for f in $(find web -name '*.js'); do
+            node --input-type=module --check < "$f" || exit 1
+          done
+      - name: Check JS syntax (desktop / scripts / browser scripts)
+        run: |
+          for f in $(find desktop scripts app/browser -name '*.js' -not -path '*/node_modules/*'); do
+            node --check "$f" || exit 1
+          done

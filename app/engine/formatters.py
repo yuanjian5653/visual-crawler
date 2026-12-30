@@ -1,4 +1,4 @@
-"""字段格式化操作（对应八爪鱼 FormatType 的常用子集）。"""
+"""字段格式化操作（常用文本格式化规则的统一实现）。"""
 from __future__ import annotations
 
 import html

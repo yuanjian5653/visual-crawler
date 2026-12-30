@@ -1,14 +1,25 @@
-"""10 个核心节点的执行器。"""
+"""11 个核心节点的执行器。"""
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import hashlib
+import re
 import time
 from urllib.parse import urljoin
 
 from .. import db
-from .errors import NodeError, StopAfter, StopRun
+from ..media import (
+    MAX_MEDIA_BYTES,
+    MEDIA_ELEMENT_JS,
+    decode_data_url,
+    guess_kind,
+    make_filename,
+    media_rel_path,
+    media_root,
+    run_rel_dir,
+)
+from .errors import NodeError, SkipIteration, StopAfter, StopRun
 from .formatters import apply_format
 
 
@@ -77,7 +88,12 @@ def _locator(ctx, target: dict, use_nth: bool = True):
                 scope = scope.frame_locator(fs)
             except Exception as exc:  # noqa: BLE001
                 raise NodeError(f"iframe 选择器无效：{fs}（{_short(exc)}）") from exc
-    if st == "xpath":
+    if sel == ":scope":
+        # 取当前循环项/重复项根元素自身（例如读取商品卡片的 data-sku 属性）
+        if not hasattr(scope, "nth"):
+            raise NodeError(":scope 只能用于循环项内（loop_item / loop_outer / loop_outer2 / repeat_item）")
+        loc = scope
+    elif st == "xpath":
         scoped_locator = False
         try:
             from playwright.async_api import Locator as _PWLocator
@@ -333,27 +349,35 @@ async def h_loop_list(interp, node):
             raise StopRun()
         base_page = ctx.session.page
         root = loc_all.nth(i)
-        ctx.push_loop({"kind": "list", "index": i + 1, "root": root, "node_id": nid})
+        ctx.push_loop({"kind": "list", "index": i + 1, "root": root, "node_id": nid,
+                       "title": node.get("title") or "", "total": n})
         ctx.begin_row()
         stopped = False
+        skipped = False
+        stop_after = False
         try:
             await interp.run(node.get("children") or [])
+        except SkipIteration:
+            # 筛选节点未匹配：丢弃本项已提取的数据，继续下一项（该项记入断点，续跑不重做）
+            skipped = True
         except StopRun:
             stopped = True
             raise
         except StopAfter:
+            # 调试「运行到选中」：保留当前页面（例如新标签打开的详情页）供用户检查，不切回列表页
+            stop_after = True
             raise
         except NodeError as exc:
             ctx.log(f"列表第 {i + 1} 项执行失败，已跳过：{exc}", "warn", nid)
         finally:
             # 若本轮在子步骤里打开了新标签页却没来得及返回，先切回本轮的基准页面，避免影响下一项
             try:
-                if base_page is not None and ctx.session.page is not base_page:
+                if not stop_after and base_page is not None and ctx.session.page is not base_page:
                     await ctx.session.restore_to(base_page)
             except Exception:
                 pass
             # 用户停止时丢弃未完成的行（续跑时这一项会重做）；其余情况正常提交并记录断点
-            if stopped:
+            if stopped or skipped:
                 ctx.discard_row()
             else:
                 ctx.end_row()
@@ -469,8 +493,8 @@ async def h_loop_page(interp, node):
             if ctx.stop_event.is_set():
                 raise StopRun()
             ctx.page_no = page_no
-            ctx.stats["pages"] = max(ctx.stats.get("pages", 0), page_no)
-            ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
+            ctx.set_pages(page_no)
+            ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid, "title": node.get("title") or ""})
             try:
                 await _run_page_body(ctx, interp, children, ck_key, page_no)
             finally:
@@ -501,7 +525,7 @@ async def h_loop_page(interp, node):
             if ctx.stop_event.is_set():
                 raise StopRun()
             ctx.page_no = page_no
-            ctx.stats["pages"] = max(ctx.stats.get("pages", 0), page_no)
+            ctx.set_pages(page_no)
             url = tpl.replace("{page}", str(page_no))
             try:
                 await ctx.page.goto(url, wait_until="domcontentloaded", timeout=timeout)
@@ -512,7 +536,7 @@ async def h_loop_page(interp, node):
                     ctx.log(f"第 {page_no} 页打开失败，结束 URL 翻页：{_short(exc)}", "warn", nid)
                     break
             await _sleep_ms(wait_ms, ctx)
-            ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
+            ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid, "title": node.get("title") or ""})
             try:
                 await _run_page_body(ctx, interp, children, ck_key, page_no - start + 1)
             finally:
@@ -557,8 +581,8 @@ async def h_loop_page(interp, node):
                     ctx.log("翻页后页面内容与上一页相同，结束翻页", "info", nid)
                     break
         ctx.page_no = page_no
-        ctx.stats["pages"] = max(ctx.stats.get("pages", 0), page_no)
-        ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid})
+        ctx.set_pages(page_no)
+        ctx.push_loop({"kind": "page", "index": page_no, "root": None, "node_id": nid, "title": node.get("title") or ""})
         try:
             await _run_page_body(ctx, interp, children, ck_key, page_no)
         finally:
@@ -568,6 +592,101 @@ async def h_loop_page(interp, node):
             break
         if not await _click_next_page(ctx, node, nid, timeout):
             break
+
+
+def _request_ctx(ctx):
+    """媒体下载用的 Playwright APIRequestContext（继承浏览器 cookies / 代理 / 忽略证书设置）。"""
+    page = ctx.page
+    req = getattr(page, "request", None)
+    if req is not None:
+        return req
+    ctxn = getattr(page, "context", None)
+    return getattr(ctxn, "request", None) if ctxn is not None else None
+
+
+async def _extract_media(ctx, loc, field: dict, node_id: str) -> str:
+    """媒体字段（mode=media）：解析元素真实图片/视频/音频地址；默认下载到 <数据目录>/media 并返回媒体相对路径。
+
+    - media.kind: auto（自动识别）/ image / video / audio
+    - media.download: 默认 True；False 时只记录媒体 URL，不下载
+    - 下载失败、超限或地址不可下载（blob:）时保留原始 URL 并写 warn 日志，不中断采集
+    """
+    cfg = field.get("media") if isinstance(field.get("media"), dict) else {}
+    want = str(cfg.get("kind") or "auto").strip() or "auto"
+    try:
+        info = await loc.evaluate(MEDIA_ELEMENT_JS, want)
+    except Exception:
+        info = None
+    if not isinstance(info, dict) or not info.get("url"):
+        ctx.log(f"媒体字段「{field.get('name') or field.get('key')}」未解析到图片/视频地址", "warn", node_id)
+        return ""
+    url = str(info.get("url") or "").strip()
+    kind = str(info.get("kind") or "")
+    if cfg.get("download") is False:
+        return url
+    rel_dir = run_rel_dir(ctx.run_id, ctx.task_id, ctx.preview_only)
+    ctype = ""
+    data = b""
+    if url.startswith("data:"):
+        data, ctype = decode_data_url(url)
+        if not data:
+            return url
+        if kind not in ("image", "video", "audio"):
+            kind = guess_kind(url, ctype)
+        filename = make_filename(url, ctype, kind)
+    elif url.startswith(("http://", "https://")):
+        req = _request_ctx(ctx)
+        if req is None:
+            ctx.log("媒体下载不可用（缺少请求上下文），已保留原始地址", "warn", node_id)
+            return url
+        try:
+            headers = {}
+            try:
+                if ctx.page and ctx.page.url:
+                    headers["Referer"] = ctx.page.url
+            except Exception:
+                pass
+            resp = await req.get(url, timeout=30000, headers=headers)
+            ok = getattr(resp, "ok", None)
+            if callable(ok):
+                ok = ok()
+            if ok is False:
+                ctx.log(
+                    f"媒体下载失败（HTTP {getattr(resp, 'status', '?')}），保留原始地址：{url[:120]}",
+                    "warn", node_id,
+                )
+                return url
+            ctype = str(resp.headers.get("content-type") or "")
+            data = await resp.body()
+        except Exception as exc:  # noqa: BLE001
+            ctx.log(f"媒体下载失败（{str(exc).splitlines()[0][:100]}），保留原始地址：{url[:120]}", "warn", node_id)
+            return url
+        if not data:
+            return url
+        if len(data) > MAX_MEDIA_BYTES:
+            ctx.log(f"媒体文件超过上限 {MAX_MEDIA_BYTES // (1024 * 1024)}MB，保留原始地址：{url[:120]}", "warn", node_id)
+            return url
+        if kind not in ("image", "video", "audio"):
+            kind = guess_kind(url, ctype)
+        filename = make_filename(url, ctype, kind)
+    else:
+        ctx.log(f"媒体地址不是可下载的 http(s)/data 链接，保留原值：{url[:80]}", "warn", node_id)
+        return url
+    try:
+        folder = media_root() / rel_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / filename
+        if not target.exists() or target.stat().st_size != len(data):
+            target.write_bytes(data)
+        rel = media_rel_path(rel_dir, filename)
+    except Exception as exc:  # noqa: BLE001
+        ctx.log(f"媒体文件保存失败（{str(exc).splitlines()[0][:100]}），保留原始地址", "warn", node_id)
+        return url
+    mstats = ctx.stats.setdefault("media", {"files": 0, "bytes": 0})
+    mstats["files"] = int(mstats.get("files") or 0) + 1
+    mstats["bytes"] = int(mstats.get("bytes") or 0) + len(data)
+    ctx.log(f"已保存媒体（{kind or 'file'} · {len(data) // 1024} KB）：{rel}", "info", node_id)
+    return rel
 
 
 async def _extract_field(ctx, field: dict, node_id: str) -> str:
@@ -600,6 +719,8 @@ async def _extract_field(ctx, field: dict, node_id: str) -> str:
                         val = await loc.first.get_attribute(attr, timeout=3000) or ""
                 elif mode == "html":
                     val = await loc.first.inner_html(timeout=3000)
+                elif mode == "media":
+                    val = await _extract_media(ctx, loc.first, field, node_id)
             except Exception:
                 val = ""
     val = ("" if val is None else str(val)).strip()
@@ -658,6 +779,51 @@ async def h_extract(interp, node):
     ctx.add_main_values(table, values)
 
 
+def match_filter(text: str, match: dict) -> bool:
+    """判断筛选值是否命中 match 条件（op + value / values）。"""
+    text = "" if text is None else str(text)
+    match = match if isinstance(match, dict) else {}
+    op = str(match.get("op") or "contains")
+    value = str(match.get("value") or "")
+    values = [str(v) for v in (match.get("values") or []) if str(v).strip()]
+    if op == "contains":
+        return bool(value) and value in text
+    if op == "not_contains":
+        return bool(value) and value not in text
+    if op == "equals":
+        return text.strip() == value.strip()
+    if op == "contains_any":
+        return any(v in text for v in values)
+    if op == "contains_all":
+        return bool(values) and all(v in text for v in values)
+    if op in ("regex", "not_regex"):
+        if not value:
+            return False
+        try:
+            hit = re.search(value, text) is not None
+        except re.error:
+            hit = False
+        return hit if op == "regex" else not hit
+    return False
+
+
+async def h_filter(interp, node):
+    ctx = ctx_of(interp)
+    nid = node.get("id", "")
+    in_list = any(fr.get("kind") == "list" for fr in ctx.loop_stack)
+    text = await _extract_field(ctx, node.get("source") or {}, nid)
+    label = node.get("title") or "筛选"
+    clip = text if len(text) <= 80 else text[:80] + "…"
+    if match_filter(text, node.get("match") or {}):
+        ctx.log(f"{label}：通过（{clip or '空值'}）", "info", nid)
+        return
+    if in_list:
+        ctx.log(f"{label}：未通过，跳过本项（{clip or '空值'}）", "info", nid)
+        raise SkipIteration()
+    # 不在列表循环内（例如单独「测试选中」筛选节点）：只提示不跳过，避免中断
+    ctx.log(f"{label}：未通过（当前不在列表循环内，不跳过）（{clip or '空值'}）", "warn", nid)
+
+
 def ctx_of(interp):
     return interp.ctx
 
@@ -672,5 +838,6 @@ HANDLERS = {
     "loop_list": h_loop_list,
     "loop_page": h_loop_page,
     "extract": h_extract,
+    "filter": h_filter,
     "back": h_back,
 }

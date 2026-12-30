@@ -7,6 +7,8 @@ import json
 import time
 from pathlib import Path
 
+from ..media import MEDIA_ELEMENT_JS
+
 VIEWPORT_W = 1280
 VIEWPORT_H = 800
 
@@ -41,6 +43,210 @@ CSS_PATH_JS = r"""(el) => {
     cur = parent;
   }
   return parts.join(' > ');
+}"""
+SELECTOR_CHECK_JS = r"""(opts) => {
+  const o = opts || {};
+  const sel = String(o.selector || '').trim();
+  if (!sel) return { ok: false, error: '选择器为空', total: 0 };
+  const type = o.selector_type === 'xpath' ? 'xpath' : 'css';
+  const nth = Math.max(0, parseInt(o.nth || 0, 10) || 0);
+  const rootSel = String(o.root || '').trim();
+  const mode = String(o.mode || 'text');
+  const attr = String(o.attr || '').trim();
+  if (mode === 'attr' && !attr) return { ok: false, error: '取值方式为 attr，但未填写属性名', total: 0 };
+  let scope = document;
+  let rootCount = 0;
+  if (rootSel) {
+    try {
+      const roots = document.querySelectorAll(rootSel);
+      rootCount = roots.length;
+      if (!rootCount) {
+        return { ok: false, rootMissing: true, total: 0, selector: sel, selector_type: type,
+          error: '当前页面未找到列表项/重复块根元素：' + rootSel.slice(0, 90) };
+      }
+      scope = roots[0];
+    } catch (e) {
+      return { ok: false, error: '范围选择器语法错误：' + String((e && e.message) || e).slice(0, 90), total: 0 };
+    }
+  }
+  let els = [];
+  try {
+    if (type === 'xpath') {
+      let expr = sel;
+      if (scope !== document) {
+        if (expr.startsWith('/')) expr = '.' + expr;
+        else if (!expr.startsWith('.')) expr = './' + expr;
+      }
+      const res = document.evaluate(expr, scope, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      for (let i = 0; i < res.snapshotLength; i++) {
+        const n = res.snapshotItem(i);
+        if (n && n.nodeType === 1) els.push(n);
+      }
+    } else if (sel === ':scope' && scope !== document) {
+      els = [scope];
+    } else {
+      els = Array.from(scope.querySelectorAll(sel));
+    }
+  } catch (e) {
+    return { ok: false, error: '选择器语法错误：' + String((e && e.message) || e).slice(0, 100), total: 0 };
+  }
+  const total = els.length;
+  if (!total) {
+    return { ok: true, total: 0, sample: '', scoped: !!rootSel, rootCount, selector: sel, selector_type: type };
+  }
+  const idx = Math.min(nth, total - 1);
+  const el = els[idx];
+  let sample = '';
+  try {
+    if (mode === 'href') sample = el.getAttribute('href') || el.href || '';
+    else if (mode === 'attr') sample = el.getAttribute(attr) || '';
+    else if (mode === 'html') sample = el.innerHTML || '';
+    else if (mode === 'media') {
+      try {
+        const mi = (""" + MEDIA_ELEMENT_JS + r""")(el, 'auto');
+        sample = (mi && mi.url) ? mi.url : '';
+      } catch (e2) { sample = ''; }
+      if (!sample) sample = '';
+    }
+    else sample = el.innerText || el.textContent || '';
+  } catch (e) { sample = ''; }
+  sample = String(sample).replace(/\s+/g, ' ').trim().slice(0, 140);
+  let tag = '';
+  try { tag = el.tagName ? String(el.tagName).toLowerCase() : ''; } catch (e) { tag = ''; }
+  return { ok: true, total, sample, sampleIndex: idx, tag, scoped: !!rootSel, rootCount,
+    selector: sel, selector_type: type };
+}"""
+SIMILAR_JS = r"""(opts) => {
+  const o = opts || {};
+  const sel = String(o.selector || '').trim();
+  const type = o.selector_type === 'xpath' ? 'xpath' : 'css';
+  const rootSel = String(o.root || '').trim();
+  if (!sel) return { ok: false, error: '选择器为空' };
+  const esc = (s) => (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+  const cleanCls = (el, n) => Array.from(el.classList || []).filter(c => /^[A-Za-z_-][\w-]*$/.test(c)).slice(0, n);
+  const vis = (e) => {
+    try {
+      const r = e.getBoundingClientRect();
+      const s = getComputedStyle(e);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    } catch (err) { return false; }
+  };
+  const cssPath = (el) => {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) {
+      try { if (document.querySelectorAll('#' + esc(el.id)).length === 1) return '#' + esc(el.id); } catch (e) {}
+    }
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur !== document.documentElement) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id) { parts.unshift('#' + esc(cur.id)); break; }
+      const cls = cleanCls(cur, 2);
+      if (cls.length) part += '.' + cls.map(esc).join('.');
+      const parent = cur.parentElement;
+      if (parent) {
+        const sameTag = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
+        if (sameTag.length > 1) part += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(part);
+      try { if (document.querySelectorAll(parts.join(' > ')).length === 1) break; } catch (e) {}
+      cur = parent;
+    }
+    return parts.join(' > ');
+  };
+  const relPath = (el, root) => {
+    const parts = [];
+    let cur = el;
+    while (cur && cur !== root && cur.nodeType === 1) {
+      let part = cur.tagName.toLowerCase();
+      const cls = cleanCls(cur, 1);
+      if (cls.length) part += '.' + esc(cls[0]);
+      const parent = cur.parentElement;
+      if (parent) {
+        const sameTag = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
+        if (sameTag.length > 1) part += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(part);
+      cur = parent;
+    }
+    return cur === root ? parts.join(' > ') : '';
+  };
+  const qsa = (scope, s, t) => {
+    if (t === 'xpath') {
+      const expr = scope === document ? s : (s.startsWith('.') ? s : (s.startsWith('/') ? '.' + s : './' + s));
+      const res = document.evaluate(expr, scope, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      const arr = [];
+      for (let i = 0; i < res.snapshotLength; i++) {
+        const n = res.snapshotItem(i);
+        if (n && n.nodeType === 1) arr.push(n);
+      }
+      return arr;
+    }
+    return Array.from(scope.querySelectorAll(s));
+  };
+  let scope = document;
+  let rootEl = null;
+  if (rootSel) {
+    try {
+      const roots = document.querySelectorAll(rootSel);
+      if (!roots.length) return { ok: false, error: '当前页面未找到范围根元素：' + rootSel.slice(0, 80) };
+      rootEl = roots[0];
+      scope = rootEl;
+    } catch (e) {
+      return { ok: false, error: '范围选择器语法错误：' + String((e && e.message) || e).slice(0, 100) };
+    }
+  }
+  let els = [];
+  try { els = qsa(scope, sel, type); } catch (e) {
+    return { ok: false, error: '选择器语法错误：' + String((e && e.message) || e).slice(0, 100) };
+  }
+  if (!els.length) return { ok: false, error: '当前页面未找到该选择器的元素' };
+  const el = els[0];
+  const inScope = (node) => !rootEl || rootEl === node || rootEl.contains(node);
+
+  function findSimilar(start) {
+    let cur = start;
+    for (let level = 0; level < 8; level++) {
+      const parent = cur.parentElement;
+      if (!parent || parent === document.body || parent === document.documentElement) break;
+      if (rootEl && !inScope(parent)) break;
+      const tag = cur.tagName;
+      const sibs = Array.from(parent.children).filter(c => c.tagName === tag && vis(c));
+      if (sibs.length >= 2) {
+        let group = sibs;
+        const cls = cleanCls(cur, 1)[0];
+        if (cls) {
+          const g = sibs.filter(c => c.classList.contains(cls));
+          // 有 class 时只认同 class 的同类；同 class 没有多个说明这一层不是同类组，继续向上找（不要混入不同 class 的兄弟）
+          if (g.length >= 2) group = g;
+          else group = [];
+        }
+        if (group.length >= 2) {
+          const parentSel = rootEl ? relPath(parent, rootEl) : cssPath(parent);
+          const base = parentSel ? parentSel + ' > ' : '';
+          const cands = [];
+          if (cls) cands.push(base + tag.toLowerCase() + '.' + esc(cls));
+          cands.push(base + tag.toLowerCase());
+          for (const cs of cands) {
+            try {
+              const m = qsa(scope, cs, 'css');
+              if (m.length >= 2 && m.includes(cur)) return { row_selector: cs, count: m.length };
+            } catch (e) {}
+          }
+        }
+      }
+      cur = parent;
+      if (rootEl && cur === rootEl) break;
+    }
+    return { row_selector: null, count: 0 };
+  }
+
+  const sim = findSimilar(el);
+  return {
+    ok: true, selector: sel,
+    row_selector: sim.row_selector || '', count: sim.count || 0,
+    scoped: !!rootSel, total: els.length,
+  };
 }"""
 PREVIEW_CLEAR_JS = r"""() => {
   try { if (typeof window.__wbPvCleanup === 'function') window.__wbPvCleanup(); } catch (e) {}
@@ -569,6 +775,79 @@ class BrowserSession:
         pin = bool(isinstance(primary, dict) and inview(primary.get("rect")))
         res["primaryInView"] = pin
         res["outside"] = (not pin) and bool(res.get("total"))
+
+    async def check_selectors(self, checks: list[dict]) -> list[dict]:
+        """批量检测选择器在当前页面（或指定 iframe / 循环项范围）的匹配数量与样例值。"""
+        out: list[dict] = []
+        page = self.page
+        if not page:
+            return [{"id": (c or {}).get("id"), "ok": False, "error": "当前没有打开的页面", "total": 0}
+                    for c in (checks or [])]
+        for raw in checks or []:
+            c = raw if isinstance(raw, dict) else {}
+            cid = c.get("id")
+            frames = self._norm_frames(c.get("frames"))
+            payload = {
+                "selector": c.get("selector") or "",
+                "selector_type": c.get("selector_type") or "css",
+                "nth": c.get("nth") or 0,
+                "root": c.get("root") or "",
+                "mode": c.get("mode") or "text",
+                "attr": c.get("attr") or "",
+            }
+            try:
+                if frames:
+                    resolved = await self._resolve_frame(frames)
+                    if not resolved:
+                        out.append({
+                            "id": cid, "ok": False, "total": 0, "frames": frames,
+                            "error": "未找到 iframe：" + " > ".join(frames)[:130],
+                        })
+                        continue
+                    frame, _ox, _oy = resolved
+                else:
+                    frame = page.main_frame
+                res = await frame.evaluate(SELECTOR_CHECK_JS, payload)
+                if not isinstance(res, dict):
+                    res = {"ok": False, "total": 0, "error": "检测失败：页面返回异常"}
+                res["id"] = cid
+                res["frames"] = frames
+                out.append(res)
+            except Exception as exc:  # noqa: BLE001
+                out.append({
+                    "id": cid, "ok": False, "total": 0, "frames": frames,
+                    "error": "检测失败：" + str(exc).splitlines()[0][:140],
+                })
+        return out
+
+    async def similar_selector(self, opts: dict) -> dict:
+        """循环 / 重复块专用：把选点得到的单元素选择器换成「匹配全部同类行/项」的选择器。
+        返回 {ok, selector, row_selector, count, scoped, total}；找不到同类或语法错误返回 ok:false + error。"""
+        cfg = opts if isinstance(opts, dict) else {}
+        frames = self._norm_frames(cfg.get("frames"))
+        payload = {
+            "selector": str(cfg.get("selector") or ""),
+            "selector_type": "xpath" if cfg.get("selector_type") == "xpath" else "css",
+            "root": str(cfg.get("root") or ""),
+        }
+        page = self.page
+        if not page:
+            return {"ok": False, "error": "当前没有打开的页面"}
+        try:
+            if frames:
+                resolved = await self._resolve_frame(frames)
+                if not resolved:
+                    return {"ok": False, "error": "未找到 iframe：" + " > ".join(frames)[:130], "frames": frames}
+                frame, _ox, _oy = resolved
+            else:
+                frame = page.main_frame
+            res = await frame.evaluate(SIMILAR_JS, payload)
+            if not isinstance(res, dict):
+                res = {"ok": False, "error": "匹配同类失败：页面返回异常"}
+            res["frames"] = frames
+            return res
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "匹配同类失败：" + str(exc).splitlines()[0][:140], "frames": frames}
 
     async def preview_selector(self, opts: dict):
         """选择器预览：在当前页面或指定 iframe 内匹配选择器，返回顶层视口坐标供投屏高亮。

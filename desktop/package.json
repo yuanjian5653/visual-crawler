@@ -1,7 +1,7 @@
 {
-  "name": "visual-crawler-desktop",
+  "name": "dataloom-desktop",
   "version": "1.0.0",
-  "description": "网店数据采集器桌面版：内嵌 Chromium 多标签浏览器 + 可视化采集编辑器（Electron）",
+  "description": "织数 DataLoom 桌面版：内嵌 Chromium 多标签浏览器 + 可视化数据采集与建模工作台（Electron）",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -15,9 +15,9 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "com.visualcrawler.desktop",
-    "productName": "VisualCrawler",
-    "copyright": "Visual Crawler",
+    "appId": "com.dataloom.desktop",
+    "productName": "DataLoom",
+    "copyright": "DataLoom",
     "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "../dist",
@@ -33,12 +33,18 @@
       {
         "from": "../build_backend/wb-backend",
         "to": "backend",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "../app",
         "to": "backend-src/app",
-        "filter": ["**/*", "!**/__pycache__/**", "!**/*.pyc"]
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
       },
       {
         "from": "../web",
@@ -51,16 +57,22 @@
       {
         "from": "../data/pagination_dict.json",
         "to": "backend-src/data/pagination_dict.json"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
-      "artifactName": "VisualCrawler-Setup-${version}.${ext}"
+      "artifactName": "DataLoom-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -68,8 +80,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "网店数据采集器",
-      "uninstallDisplayName": "网店数据采集器"
+      "shortcutName": "织数 DataLoom",
+      "uninstallDisplayName": "织数 DataLoom"
     }
   }
 }

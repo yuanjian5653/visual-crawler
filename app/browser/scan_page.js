@@ -118,7 +118,7 @@
     for (const g of good) {
       const el = g.el, text = g.text, sel = g.sel;
       const clsName = ((typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '')).toLowerCase();
-      if (el.tagName === 'IMG' && !gotImg) { push('image', '图片', 'attr', 'src', sel, ''); gotImg = true; continue; }
+      if (el.tagName === 'IMG' && !gotImg) { push('image', '图片', 'media', '', sel, ''); gotImg = true; continue; }
       if (!text) continue;
       if (!gotPrice && (priceLike(text) || /price/.test(clsName))) { push('price', '价格', 'text', '', sel, text); gotPrice = true; continue; }
       if (!gotRating && /rating|star|评分/.test(clsName)) { push('rating', '评分', 'text', '', sel, text); gotRating = true; continue; }

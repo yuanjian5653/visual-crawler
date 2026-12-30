@@ -1,5 +1,5 @@
 // 通用 UI 工具：api / DOM 构造 / 图标 / toast / modal / 格式化
-import { icon } from './icons.js?v=20261219j';
+import { icon } from './icons.js?v=20261230d';
 
 export async function api(method, path, body) {
   const opts = { method, headers: {} };
@@ -109,7 +109,7 @@ export function openModal(title, bodyEl, actions = [], opts = {}) {
     foot.appendChild(el('button', { class: 'btn ' + (a.class || ''), onclick: () => a.onClick ? a.onClick(close) : close() }, a.label));
   }
   if (!actions.length) foot.appendChild(el('button', { class: 'btn', onclick: close }, '关闭'));
-  const modal = el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+  const modal = el('div', { class: 'modal' + (opts.wide ? ' modal-wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
     el('div', { class: 'modal-head' },
       el('span', { class: 'modal-title' }, title),
       el('button', { class: 'btn ghost tiny icon-btn', onclick: close, 'aria-label': '关闭', title: '关闭（Esc）' }, ic('x'))),
@@ -121,7 +121,7 @@ export function openModal(title, bodyEl, actions = [], opts = {}) {
   root.appendChild(backdrop);
   document.addEventListener('keydown', onKey);
   const first = modal.querySelector('.modal-body input:not([type="checkbox"]):not([type="radio"]), .modal-body select, .modal-body textarea');
-  if (first) setTimeout(() => { try { first.focus(); } catch (e) { /* ignore */ } }, 60);
+  if (first) setTimeout(() => { try { first.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }, 60);
   return close;
 }
 

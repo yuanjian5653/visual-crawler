@@ -1,5 +1,5 @@
 // 实时投屏：WebSocket 帧 → canvas；输入转发；选点探测/高亮
-import { el } from '../lib/ui.js?v=20261219j';
+import { el } from '../lib/ui.js?v=20261230d';
 
 export class Screencast {
   constructor(host, opts = {}) {

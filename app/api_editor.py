@@ -54,6 +54,17 @@ class PreviewIn(BaseModel):
     frames: list[str] | None = None
 
 
+class SelectorCheckIn(BaseModel):
+    checks: list[dict] = []
+
+
+class SimilarIn(BaseModel):
+    selector: str = ""
+    selector_type: str = "css"
+    root: str | None = ""
+    frames: list[str] | None = None
+
+
 class InpagePickIn(BaseModel):
     active: bool = False
     root: str | None = ""
@@ -163,6 +174,28 @@ async def api_editor_pick(sid: str, payload: PointIn):
 @router.post("/{sid}/preview")
 async def api_editor_preview(sid: str, payload: PreviewIn):
     return await _get(sid).preview_selector(payload.model_dump())
+
+
+@router.post("/{sid}/selector-check")
+async def api_editor_selector_check(sid: str, payload: SelectorCheckIn):
+    """批量检测选择器在当前页面/循环项/iframe 中的匹配数与样例值（编辑器选择器健康检查）。"""
+    es = _get(sid)
+    checks = payload.checks if isinstance(payload.checks, list) else []
+    if len(checks) > 400:
+        raise HTTPException(400, "一次最多检测 400 个选择器")
+    results = await es.check_selectors(checks)
+    url = ""
+    try:
+        url = es.session.page.url if es.session and es.session.page else ""
+    except Exception:
+        url = ""
+    return {"ok": True, "results": results, "url": url}
+
+
+@router.post("/{sid}/similar")
+async def api_editor_similar(sid: str, payload: SimilarIn):
+    """循环 / 重复块专用：把当前单元素选择器换成「匹配全部同类行/项」的选择器（无需手写通用选择器）。"""
+    return await _get(sid).similar_selector(payload.model_dump())
 
 
 @router.post("/{sid}/nav")

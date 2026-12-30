@@ -12,7 +12,7 @@ from pathlib import Path
 from .. import db
 from ..autodetect import autodetect as run_autodetect
 from ..engine.context import RunContext
-from ..engine.errors import NodeError, StopAfter, StopRun
+from ..engine.errors import NodeError, SkipIteration, StopAfter, StopRun
 from ..engine.interpreter import FlowInterpreter
 from ..flow import find_node, iter_nodes, normalize_settings
 from ..runtime_paths import data_dir as _data_dir
@@ -70,6 +70,7 @@ class EditorSession:
         self.hub = Broadcaster()
         self.debug_task: asyncio.Task | None = None
         self.debug_ctx: RunContext | None = None
+        self.debug_mode = "node"
         self.login_future: asyncio.Future | None = None
         self.closed = False
         self.last_nav: dict | None = None
@@ -152,6 +153,12 @@ class EditorSession:
 
     async def preview_selector(self, opts: dict) -> dict:
         return await self.session.preview_selector(opts)
+
+    async def check_selectors(self, checks: list[dict]) -> list[dict]:
+        return await self.session.check_selectors(checks)
+
+    async def similar_selector(self, opts: dict) -> dict:
+        return await self.session.similar_selector(opts)
 
     async def set_mode(self, mode: str) -> dict:
         self.mode = mode if mode in ("pick", "browse") else "browse"
@@ -283,7 +290,11 @@ class EditorSession:
 
     # ---------- login ----------
     async def _login_hook(self, node: dict) -> None:
-        """调试运行到登录节点：等用户手动登录后点【已完成登录】。"""
+        """调试运行到登录节点：等用户手动登录后点【已完成登录】。
+        运行到选中（to_node）自动经过登录节点且任务已保存会话时，直接复用会话不打断。"""
+        if self.debug_mode != "node" and self.task_id and db.get_session(self.task_id):
+            self.hub.event({"t": "log", "level": "info", "message": "使用已保存的登录会话", "node_id": node.get("id", "")})
+            return
         self.mode = "browse"
         self.hub.event({"t": "mode", "mode": "browse"})
         self.hub.event({"t": "login_prompt", "active": True, "node_id": node.get("id", "")})
@@ -365,6 +376,7 @@ class EditorSession:
     async def debug_start(self, task_id: int, node_id: str, mode: str = "node") -> dict:
         if self.debug_task is not None and not self.debug_task.done():
             raise RuntimeError("正在调试执行中，请稍候")
+        self.debug_mode = mode
         task = db.get_task(task_id)
         if not task:
             raise ValueError("任务不存在")
@@ -390,6 +402,9 @@ class EditorSession:
                 else:
                     await interp.run_to(nodes, node_id)
             except StopAfter:
+                pass
+            except SkipIteration:
+                # 单独测试筛选节点且未命中：属于正常结果，不算失败
                 pass
             except NodeError as exc:
                 status, error = "failed", str(exc)

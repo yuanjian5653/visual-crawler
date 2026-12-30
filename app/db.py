@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   description TEXT DEFAULT '',
   flow TEXT NOT NULL DEFAULT '{"version":1,"flow":[]}',
   settings TEXT NOT NULL DEFAULT '{}',
+  model TEXT DEFAULT '',
+  folder TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -65,7 +68,10 @@ CREATE TABLE IF NOT EXISTS runs (
   error TEXT DEFAULT '',
   stats TEXT DEFAULT '{}',
   checkpoint TEXT DEFAULT '',
-  attach TEXT DEFAULT '{}'
+  attach TEXT DEFAULT '{}',
+  layout TEXT DEFAULT '',
+  model_snapshot TEXT DEFAULT '',
+  board TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS task_dedupe (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -120,6 +126,19 @@ def init_db() -> None:
             conn.execute("ALTER TABLE runs ADD COLUMN checkpoint TEXT DEFAULT ''")
         if "attach" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN attach TEXT DEFAULT '{}'")
+        if "layout" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN layout TEXT DEFAULT ''")
+        if "model_snapshot" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN model_snapshot TEXT DEFAULT ''")
+        if "board" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN board TEXT DEFAULT ''")
+        tcols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "model" not in tcols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN model TEXT DEFAULT ''")
+        if "folder" not in tcols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
+        if "tags" not in tcols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
 
 
 def _json_loads(s: str | None, default):
@@ -134,16 +153,32 @@ def _task_row(row: sqlite3.Row) -> dict:
     d = dict(row)
     d["flow"] = _json_loads(d.get("flow"), {"version": 1, "flow": []})
     d["settings"] = _json_loads(d.get("settings"), {})
+    if "model" in d:
+        d["model"] = _json_loads(d.get("model"), None)
+        if not isinstance(d["model"], dict):
+            d["model"] = None
+    if "folder" in d:
+        d["folder"] = str(d.get("folder") or "")
+    if "tags" in d:
+        tags = _json_loads(d.get("tags"), [])
+        if isinstance(tags, str):
+            tags = [x.strip() for x in tags.split(",")]
+        if not isinstance(tags, list):
+            tags = []
+        d["tags"] = [str(x).strip() for x in tags if str(x).strip()]
     return d
 
 
-def create_task(name: str, description: str = "", flow: dict | None = None, settings: dict | None = None) -> dict:
+def create_task(name: str, description: str = "", flow: dict | None = None, settings: dict | None = None,
+                model: dict | None = None, folder: str = "", tags: list | None = None) -> dict:
     t = now()
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO tasks(name, description, flow, settings, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO tasks(name, description, flow, settings, model, folder, tags, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (name, description or "", json.dumps(flow or {"version": 1, "flow": []}, ensure_ascii=False),
-             json.dumps(settings or {}, ensure_ascii=False), t, t),
+             json.dumps(settings or {}, ensure_ascii=False),
+             json.dumps(model, ensure_ascii=False) if model else "",
+             str(folder or "").strip(), json.dumps(tags or [], ensure_ascii=False), t, t),
         )
         tid = cur.lastrowid
     return get_task(tid)
@@ -175,13 +210,26 @@ def list_tasks() -> list[dict]:
     return out
 
 
-def update_task(task_id: int, name: str, description: str, flow: dict, settings: dict) -> dict | None:
+def update_task(task_id: int, name: str, description: str, flow: dict, settings: dict,
+                model: dict | None = None, folder: str | None = None, tags: list | None = None) -> dict | None:
+    existing = get_task(task_id) or {}
+    folder_val = (existing.get("folder") or "") if folder is None else str(folder).strip()
+    tags_val = (existing.get("tags") or []) if tags is None else tags
     with db() as conn:
-        conn.execute(
-            "UPDATE tasks SET name=?, description=?, flow=?, settings=?, updated_at=? WHERE id=?",
-            (name, description or "", json.dumps(flow, ensure_ascii=False),
-             json.dumps(settings, ensure_ascii=False), now(), task_id),
-        )
+        if model is None:
+            conn.execute(
+                "UPDATE tasks SET name=?, description=?, flow=?, settings=?, folder=?, tags=?, updated_at=? WHERE id=?",
+                (name, description or "", json.dumps(flow, ensure_ascii=False),
+                 json.dumps(settings, ensure_ascii=False), folder_val,
+                 json.dumps(tags_val, ensure_ascii=False), now(), task_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE tasks SET name=?, description=?, flow=?, settings=?, model=?, folder=?, tags=?, updated_at=? WHERE id=?",
+                (name, description or "", json.dumps(flow, ensure_ascii=False),
+                 json.dumps(settings, ensure_ascii=False), json.dumps(model, ensure_ascii=False), folder_val,
+                 json.dumps(tags_val, ensure_ascii=False), now(), task_id),
+            )
     return get_task(task_id)
 
 
@@ -194,7 +242,8 @@ def duplicate_task(task_id: int) -> dict | None:
     t = get_task(task_id)
     if not t:
         return None
-    return create_task(t["name"] + " (副本)", t.get("description", ""), t["flow"], t["settings"])
+    return create_task(t["name"] + " (副本)", t.get("description", ""), t["flow"], t["settings"], t.get("model"),
+                       folder=t.get("folder") or "", tags=t.get("tags") or [])
 
 
 def count_nodes(nodes: list) -> int:
@@ -247,23 +296,30 @@ def _run_row(row: sqlite3.Row) -> dict:
             d[k] = _json_loads(d[k], {} if k != "flow_snapshot" else {"version": 1, "flow": []})
     if "attach" in d:
         d["attach"] = _json_loads(d.get("attach"), {}) or {}
+    if "board" in d:
+        d["board"] = _json_loads(d.get("board"), {}) or {}
+    if "model_snapshot" in d:
+        d["model_snapshot"] = _json_loads(d.get("model_snapshot"), None)
+        if not isinstance(d["model_snapshot"], dict):
+            d["model_snapshot"] = None
     return d
 
 
-def create_run(task_id: int, flow: dict, settings: dict) -> dict:
+def create_run(task_id: int, flow: dict, settings: dict, model: dict | None = None) -> dict:
     t = now()
     with db() as conn:
         cur = conn.execute(
-            """INSERT INTO runs(task_id, status, flow_snapshot, settings_snapshot, started_at, stats)
-               VALUES(?,?,?,?,?,?)""",
+            """INSERT INTO runs(task_id, status, flow_snapshot, settings_snapshot, model_snapshot, started_at, stats)
+               VALUES(?,?,?,?,?,?,?)""",
             (task_id, "queued", json.dumps(flow, ensure_ascii=False), json.dumps(settings, ensure_ascii=False),
-             t, json.dumps({"rows": 0, "subtables": {}}, ensure_ascii=False)),
+             json.dumps(model, ensure_ascii=False) if model else "", t,
+             json.dumps({"rows": 0, "subtables": {}}, ensure_ascii=False)),
         )
         rid = cur.lastrowid
     return get_run(rid)
 
 
-_RUN_FIELDS = {"status", "started_at", "finished_at", "error", "stats", "checkpoint", "attach"}
+_RUN_FIELDS = {"status", "started_at", "finished_at", "error", "stats", "checkpoint", "attach", "layout", "model_snapshot", "board"}
 
 
 def update_run(run_id: int, **fields) -> None:
@@ -271,7 +327,7 @@ def update_run(run_id: int, **fields) -> None:
     for k, v in fields.items():
         if k not in _RUN_FIELDS:
             continue
-        if k in ("stats", "attach") and not isinstance(v, str):
+        if k in ("stats", "attach", "board") and not isinstance(v, str):
             v = json.dumps(v, ensure_ascii=False)
         sets.append(f"{k}=?")
         vals.append(v)
@@ -447,6 +503,18 @@ def all_subtable_rows(run_id: int) -> dict[str, list[dict]]:
             {"parent_seq": r["parent_seq"], "seq": r["seq"], "data": _json_loads(r["data"], {})}
         )
     return out
+
+
+def subtable_rows_by_table(run_id: int, table_name: str) -> list[dict]:
+    """某个子表在一个运行里的全部行（按主表行号、子表行号排序，带 parent_seq）。"""
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT s.seq, s.data, i.seq AS parent_seq
+                 FROM subtable_rows s JOIN items i ON s.parent_item_id=i.id
+                WHERE s.run_id=? AND s.table_name=? ORDER BY i.seq, s.seq""",
+            (run_id, table_name),
+        ).fetchall()
+    return [{"parent_seq": r["parent_seq"], "seq": r["seq"], "data": _json_loads(r["data"], {})} for r in rows]
 
 
 def overview() -> dict:

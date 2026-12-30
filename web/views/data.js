@@ -1,5 +1,5 @@
 // 数据页：按运行列出结果 + 导出
-import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261219j';
+import { api, el, ic, toast, fmtTime, statusLabel, statusClass } from '../lib/ui.js?v=20261230d';
 
 export const fullscreen = false;
 
@@ -39,14 +39,14 @@ export async function render(app) {
       const sub = Object.entries(stats.subtables || {}).map(([k, v]) => `${k} ${v}`).join(' / ');
       tbody.appendChild(el('tr', null,
         el('td', null, el('span', { class: 'mono run-id' }, '#' + r.id)),
-        el('td', null, el('span', { class: 'task-name' }, r.task_name || ('任务 ' + r.task_id))),
+        el('td', { class: 'runs-task-cell' }, el('span', { class: 'task-name', title: r.task_name || ('任务 ' + r.task_id) }, r.task_name || ('任务 ' + r.task_id))),
         el('td', null, el('span', { class: 'badge ' + statusClass(r.status) }, el('i', { class: 'bdot' }), statusLabel(r.status))),
         el('td', null, el('span', { class: 'mono time' }, fmtTime(r.started_at))),
         el('td', null, el('span', { class: 'mono time' }, fmtTime(r.finished_at))),
-        el('td', null,
+        el('td', { class: 'num-col' },
           el('span', { class: 'num' }, String(stats.rows ?? '—'))),
         el('td', null, sub ? el('span', { class: 'muted small' }, sub) : el('span', { class: 'muted' }, '—')),
-        el('td', null, el('div', { class: 'actions' },
+        el('td', null, el('div', { class: 'actions nowrap' },
           el('button', { class: 'btn small primary', onclick: () => location.hash = '#/run/' + r.id }, '查看'),
           el('span', { class: 'export-group' },
             el('a', { href: `/api/runs/${r.id}/export?fmt=csv`, target: '_blank', title: '导出 CSV' }, 'CSV'),
@@ -56,8 +56,17 @@ export async function render(app) {
         )),
       ));
     }
-    host.appendChild(el('div', { class: 'card table-card' }, el('table', { class: 'table' },
-      el('thead', null, el('tr', null, ['运行', '任务', '状态', '开始', '结束', '主表行数', '子表', '操作'].map(h => el('th', null, h)))),
+    host.appendChild(el('div', { class: 'card table-card' }, el('table', { class: 'table table-runs' },
+      el('thead', null, el('tr', null,
+        el('th', null, '运行'),
+        el('th', null, '任务'),
+        el('th', null, '状态'),
+        el('th', null, '开始'),
+        el('th', null, '结束'),
+        el('th', { class: 'num-col' }, '主表行数'),
+        el('th', null, '子表'),
+        el('th', null, '操作'),
+      )),
       tbody)));
   }
 }

@@ -112,6 +112,8 @@ def build_suggested_flow(url: str, list_cand: dict, next_page: dict | None) -> l
             }
             if fd["mode"] == "attr":
                 fd["attr"] = f.get("attr") or "src"
+            if fd["mode"] == "media":
+                fd["media"] = {"kind": "auto", "download": True}
             ext_fields.append(fd)
         children.append({"id": new_node_id("n"), "type": "extract", "title": "提取列表字段", "table": "main", "fields": ext_fields})
     loop_list = {

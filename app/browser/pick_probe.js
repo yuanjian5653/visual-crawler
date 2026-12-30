@@ -72,7 +72,9 @@
         const cls = cleanCls(cur, 1)[0];
         if (cls) {
           const g = sibs.filter(c => c.classList.contains(cls));
+          // 有 class 时只认同 class 的同类；同 class 没有多个说明这一层不是同类组，继续向上找（不要混入不同 class 的兄弟）
           if (g.length >= 2) group = g;
+          else group = [];
         }
         if (group.length >= 2) {
           const parentSel = cssPath(parent);

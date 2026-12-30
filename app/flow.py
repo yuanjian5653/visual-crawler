@@ -2,16 +2,28 @@
 from __future__ import annotations
 
 import copy
+import re
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
-NODE_TYPES = ["open", "wait", "click", "input", "scroll", "login", "loop_list", "loop_page", "extract", "back"]
+NODE_TYPES = ["open", "wait", "click", "input", "scroll", "login", "loop_list", "loop_page", "extract", "filter", "back"]
 LOOP_TYPES = ("loop_list", "loop_page")
 SELECTOR_TYPES = ("css", "xpath")
 WITHIN_MODES = ("page", "loop_item", "loop_outer", "loop_outer2", "repeat_item")
-FIELD_MODES = ("text", "href", "attr", "html", "var")
+FIELD_MODES = ("text", "href", "attr", "html", "media", "var")
+SOURCE_MODES = ("text", "href", "attr", "html", "var")  # 筛选等「取值判断」场景不支持下载媒体
 FORMAT_OPS = ("trim", "collapse_space", "replace", "regex", "prefix", "suffix", "html_decode")
+FILTER_OPS = ("contains_any", "contains_all", "contains", "not_contains", "equals", "regex", "not_regex")
+FILTER_OP_LABELS = {
+    "contains_any": "包含任一",
+    "contains_all": "包含全部",
+    "contains": "包含",
+    "not_contains": "不包含",
+    "equals": "等于",
+    "regex": "正则匹配",
+    "not_regex": "正则不匹配",
+}
 FORMAT_LABELS = {
     "trim": "去首尾空白",
     "collapse_space": "合并空白",
@@ -180,6 +192,16 @@ def _validate_target(t: Any, where: str, errors: list[str], required: bool = Tru
                 t.pop("frames", None)
 
 
+def _validate_format_list(steps: Any, where: str, errors: list[str]) -> None:
+    for j, op in enumerate(steps or [], 1):
+        if not isinstance(op, dict) or op.get("op") not in FORMAT_OPS:
+            errors.append(f"{where}第 {j} 个格式化步骤无效")
+        elif op.get("op") in ("replace", "regex", "prefix", "suffix"):
+            need = "find" if op["op"] == "replace" else "pattern" if op["op"] == "regex" else "text"
+            if need not in op:
+                errors.append(f"{where}格式化步骤 {op['op']} 缺少参数 {need}")
+
+
 def _validate_fields(fields: Any, where: str, errors: list[str], seen_keys: set[str]) -> None:
     if not isinstance(fields, list) or not fields:
         errors.append(f"{where}：至少需要 1 个字段")
@@ -197,7 +219,13 @@ def _validate_fields(fields: Any, where: str, errors: list[str], seen_keys: set[
             seen_keys.add(key)
         fmode = f.get("mode", "text")
         if fmode not in FIELD_MODES:
-            errors.append(f"{where} 字段「{key or i}」：mode 只能是 text / href / attr / html / var")
+            errors.append(f"{where} 字段「{key or i}」：mode 只能是 text / href / attr / html / media / var")
+        if fmode == "media":
+            mcfg = f.get("media")
+            if mcfg is not None and not isinstance(mcfg, dict):
+                errors.append(f"{where} 字段「{key or i}」：media 配置必须是对象（kind / download）")
+            elif isinstance(mcfg, dict) and str(mcfg.get("kind") or "auto") not in ("auto", "image", "video", "audio"):
+                errors.append(f"{where} 字段「{key or i}」：media.kind 只能是 auto / image / video / audio")
         if fmode == "var":
             if not str(f.get("var") or "").strip():
                 errors.append(f"{where} 字段「{key or i}」：mode=var 时必须填变量名 var")
@@ -205,13 +233,56 @@ def _validate_fields(fields: Any, where: str, errors: list[str], seen_keys: set[
             if fmode == "attr" and not str(f.get("attr") or "").strip():
                 errors.append(f"{where} 字段「{key or i}」：mode=attr 时必须填属性名")
             _validate_target(f.get("target"), f"{where} 字段「{key or i}」", errors)
-        for j, op in enumerate(f.get("format") or [], 1):
-            if not isinstance(op, dict) or op.get("op") not in FORMAT_OPS:
-                errors.append(f"{where} 字段「{key or i}」第 {j} 个格式化步骤无效")
-            elif op.get("op") in ("replace", "regex", "prefix", "suffix"):
-                need = "find" if op["op"] == "replace" else "pattern" if op["op"] == "regex" else "text"
-                if need not in op:
-                    errors.append(f"{where} 字段「{key or i}」格式化步骤 {op['op']} 缺少参数 {need}")
+        _validate_format_list(f.get("format"), f"{where} 字段「{key or i}」", errors)
+
+
+def _validate_filter(node: dict, label: str, errors: list[str]) -> None:
+    source = node.get("source")
+    if not isinstance(source, dict):
+        errors.append(f"节点「{label}」：筛选节点缺少取值配置 source")
+    else:
+        smode = source.get("mode", "text")
+        if smode not in SOURCE_MODES:
+            errors.append(f"节点「{label}」：source.mode 只能是 text / href / attr / html / var")
+        if smode == "var":
+            if not str(source.get("var") or "").strip():
+                errors.append(f"节点「{label}」：source.mode=var 时必须填变量名 var")
+        else:
+            if smode == "attr" and not str(source.get("attr") or "").strip():
+                errors.append(f"节点「{label}」：source.mode=attr 时必须填属性名")
+            _validate_target(source.get("target"), f"节点「{label}」的取值元素", errors)
+        _validate_format_list(source.get("format"), f"节点「{label}」", errors)
+    match = node.get("match")
+    if not isinstance(match, dict):
+        errors.append(f"节点「{label}」：筛选节点缺少匹配条件 match")
+        return
+    op = str(match.get("op") or "contains")
+    match["op"] = op
+    if op not in FILTER_OPS:
+        errors.append(f"节点「{label}」：match.op 只能是 " + " / ".join(FILTER_OPS))
+        return
+    if op in ("contains_any", "contains_all"):
+        vals = match.get("values")
+        if not isinstance(vals, list):
+            vals = []
+        cleaned = [str(v).strip() for v in vals if str(v).strip()]
+        match["values"] = cleaned
+        if not cleaned:
+            errors.append(f"节点「{label}」：匹配方式为「{FILTER_OP_LABELS[op]}」时至少需要 1 个关键词 values")
+    else:
+        val = str(match.get("value") or "").strip()
+        match["value"] = val
+        if not val:
+            errors.append(f"节点「{label}」：匹配方式为「{FILTER_OP_LABELS[op]}」时必须填写匹配值 value")
+        elif op in ("regex", "not_regex"):
+            try:
+                re.compile(val)
+            except re.error as exc:
+                errors.append(f"节点「{label}」：正则表达式无效：{exc}")
+    mismatch = node.get("on_mismatch", "skip_iteration")
+    if mismatch != "skip_iteration":
+        errors.append(f"节点「{label}」：on_mismatch 目前只支持 skip_iteration")
+    node["on_mismatch"] = "skip_iteration"
 
 
 def validate_flow(flow: Any, settings: Any) -> tuple[dict, dict, list[str]]:
@@ -327,10 +398,25 @@ def validate_flow(flow: Any, settings: Any) -> tuple[dict, dict, list[str]]:
                 for f in node.get("fields") or []:
                     if isinstance(f, dict) and str(f.get("key") or "").strip():
                         subtable_keys.setdefault(table, []).append({"key": str(f["key"]).strip(), "name": f.get("name") or f["key"]})
+        elif ntype == "filter":
+            _validate_filter(node, label, errors)
         elif ntype == "back":
             pass
         if depth > 8:
             errors.append(f"节点「{label}」：循环嵌套过深（>8 层）")
+
+    def _check_filter_scope(nodes: list, ancestors: list[str]) -> None:
+        for n in nodes or []:
+            if not isinstance(n, dict):
+                continue
+            nt = n.get("type")
+            if nt == "filter" and "loop_list" not in ancestors:
+                errors.append(f"节点「{n.get('title') or n.get('id')}」：筛选节点必须放在列表循环内使用")
+            ch = n.get("children")
+            if isinstance(ch, list):
+                _check_filter_scope(ch, [*ancestors, str(nt)])
+
+    _check_filter_scope(norm_flow["flow"], [])
 
     # 补全/同步子表定义
     for name, cols in subtable_keys.items():
@@ -426,6 +512,12 @@ def node_summary(node: dict) -> str:
         table = node.get("table") or "main"
         n = len(node.get("fields") or [])
         return f"{'主表' if table == 'main' else '子表 ' + table} · {n} 个字段"
+    if t == "filter":
+        match = node.get("match") or {}
+        op = FILTER_OP_LABELS.get(str(match.get("op") or ""), "条件")
+        vals = [str(v) for v in (match.get("values") or []) if str(v).strip()] or [str(match.get("value") or "") if match.get("value") else ""]
+        vals = [v for v in vals if v]
+        return f"{op}：{' / '.join(vals)[:48] or '未设置'} · 不匹配跳过本项"
     if t == "back":
         return "返回上一级页面"
     return ""

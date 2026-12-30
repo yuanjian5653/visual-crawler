@@ -2,7 +2,7 @@
 // 用真实的原生 WebContentsView 替代投屏 canvas；编辑器通过 WebSocket 接收调试/导航事件。
 // 内嵌页面由 Electron 直接渲染，用户在其上点击/滚动/输入零转发延迟；
 // 选点、高亮、预览由 Python 后端通过 CDP 接入同一页面执行，画面直接呈现在内嵌视图中。
-import { el } from '../lib/ui.js?v=20261219j';
+import { el } from '../lib/ui.js?v=20261230d';
 
 export class DesktopPreview {
   constructor(host, opts = {}) {
@@ -12,6 +12,7 @@ export class DesktopPreview {
     this.rootSelector = '';
     this.destroyed = false;
     this.connected = false;
+    this.visible = opts.visible !== false;
     this.sessionId = null;
     this._onEvent = null;
     this.ws = null;
@@ -35,13 +36,35 @@ export class DesktopPreview {
     this._hideTimer = setTimeout(() => this.cover.classList.add('is-dim'), 900);
 
     this.syncBounds();
-    try { window.wbDesktop.showView(); } catch (e) { /* ignore */ }
-    requestAnimationFrame(() => this.syncBounds());
-    setTimeout(() => this.syncBounds(), 220);
+    if (this.visible) {
+      try { window.wbDesktop.showView(); } catch (e) { /* ignore */ }
+      requestAnimationFrame(() => this.syncBounds());
+      setTimeout(() => this.syncBounds(), 220);
+    } else {
+      try { window.wbDesktop.hideView(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  /** 显示/隐藏原生内嵌视图（切到数据模型等非浏览视图时隐藏，避免原生视图悬浮遮挡页面） */
+  setVisible(on) {
+    on = !!on;
+    if (this.destroyed) return;
+    if (this.visible === on) { if (on) this.syncBounds(); return; }
+    this.visible = on;
+    try {
+      if (on) {
+        window.wbDesktop.showView();
+        this.syncBounds();
+        requestAnimationFrame(() => this.syncBounds());
+        setTimeout(() => this.syncBounds(), 220);
+      } else {
+        window.wbDesktop.hideView();
+      }
+    } catch (e) { /* ignore */ }
   }
 
   syncBounds() {
-    if (this.destroyed || !window.wbDesktop) return;
+    if (this.destroyed || !window.wbDesktop || !this.visible) return;
     const r = this.host.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) return;
     const pad = 3;

@@ -5,7 +5,7 @@ import asyncio
 import random
 import time
 
-from .errors import NodeError, StopAfter, StopRun
+from .errors import NodeError, SkipIteration, StopAfter, StopRun
 from .nodes import HANDLERS, _sleep_ms
 
 
@@ -24,6 +24,11 @@ class FlowInterpreter:
                     continue
                 if self.ctx.stop_event.is_set():
                     raise StopRun()
+                if node.get("disabled"):
+                    # 已禁用步骤：跳过执行但保留配置；「运行到选中」停在它前面
+                    if self.stop_after and node.get("id") == self.stop_after:
+                        raise StopAfter()
+                    continue
                 await self.execute(node)
         except StopAfter:
             # 只有最外层 run 吞掉 StopAfter；嵌套循环里的 run（children）必须继续上抛，
@@ -80,7 +85,7 @@ class FlowInterpreter:
                 try:
                     await handler(self, node)
                     break
-                except (StopRun, StopAfter, asyncio.CancelledError):
+                except (StopRun, StopAfter, SkipIteration, asyncio.CancelledError):
                     raise
                 except Exception as exc:  # noqa: BLE001
                     if attempt >= max_retry:
@@ -98,6 +103,10 @@ class FlowInterpreter:
             _end(False, "已停止")
             raise
         except StopAfter:
+            _end(True)
+            raise
+        except SkipIteration:
+            # 筛选未通过：节点本身视为执行成功，由外层列表循环捕获并跳过本项
             _end(True)
             raise
         except NodeError as exc:

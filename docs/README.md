@@ -1,12 +1,10 @@
 # 文档索引
 
-| 文档 | 说明 |
+| 文档 | 内容 |
 |---|---|
-| [guide.md](guide.md) | 操作指南：快速开始、界面说明、10 个节点配置、手动复刻小米模板、排查清单 |
-| [design.md](design.md) | 设计方案：流程模型、数据结构、执行引擎、接口与里程碑 |
-| [desktop.md](desktop.md) | Electron 桌面原型与打包分发：内嵌视图、多标签、键盘导航、构建安装包与排查 |
-| [research/octoparse-analysis/](research/octoparse-analysis/) | 八爪鱼采集器 REA 逆向分析资料（工作模式、编辑器与智能识别、词典/配置摘录） |
+| [guide.md](guide.md) | 操作指南：快速开始、界面说明、核心概念、11 类节点配置、数据提取规则、数据模型、运行与数据查看、导出、媒体采集、设置与排查 |
+| [design.md](design.md) | 架构设计：总体架构、流程模型、执行引擎、浏览器会话、数据模型、导出、数据库、REST / WebSocket API、前端结构与视觉规范 |
+| [desktop.md](desktop.md) | 桌面版与打包分发：Electron 外壳架构、内嵌多标签浏览器、托盘与通知、安装包构建、运行行为与数据目录 |
+| [ci.yml](ci.yml) | GitHub Actions 持续集成配置模板：复制到 `.github/workflows/ci.yml` 后启用（离线自检、Ruff、JS 语法检查） |
 
-> 逆向分析目录中体量较大的原始证据 `evidence.json` 与运行日志 `analyze.log` 未纳入仓库（可由 REA 重新生成）；仓库仅保留分析结论与轻量摘录。
->
-> 项目根目录说明、功能总览、打包命令与已知限制见 [`../README.md`](../README.md)。
+> 项目概览、快速开始与功能总览见根目录 [`../README.md`](../README.md)。

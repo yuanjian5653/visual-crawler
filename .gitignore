@@ -22,10 +22,6 @@ dist/
 data/*
 !data/pagination_dict.json
 
-# ---- 逆向分析大体积原始证据（本地按需生成）----
-docs/research/octoparse-analysis/evidence.json
-docs/research/octoparse-analysis/*.log
-
 # ---- 本地临时目录 / IDE / 内部状态 ----
 .tmp/
 tmp_e2e/

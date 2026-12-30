@@ -11,3 +11,7 @@ class StopRun(Exception):
 
 class StopAfter(Exception):
     """运行到指定节点后停止（调试用）。"""
+
+
+class SkipIteration(Exception):
+    """跳过当前列表循环项的剩余步骤（筛选节点的「不匹配则跳过」）。"""

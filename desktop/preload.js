@@ -37,6 +37,10 @@ const desktop = {
   // ---- 选点模式键盘导航（页面内截获方向键 / Enter / Esc 转交 UI）----
   setPickKeys: (on) => ipcRenderer.send('wb:set-pick-keys', !!on),
   onPickKey: (cb) => sub('wb:pick-key', cb),
+  // ---- 桌面偏好 / 系统通知 ----
+  getPrefs: () => ipcRenderer.invoke('wb:get-prefs'),
+  setPref: (patch) => ipcRenderer.invoke('wb:set-pref', patch || {}),
+  notify: (payload) => ipcRenderer.invoke('wb:notify', payload || {}),
 };
 
 contextBridge.exposeInMainWorld('wbDesktop', desktop);

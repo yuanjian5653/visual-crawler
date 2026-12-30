@@ -41,7 +41,7 @@ class RunContext:
         self.adhoc_row: dict | None = None
         self.seq = 0
         self.seen: set[tuple] = set()
-        self.stats: dict[str, Any] = {"rows": 0, "subtables": {}, "pages": 0}
+        self.stats: dict[str, Any] = {"rows": 0, "subtables": {}, "pages": 0, "nodes": {}}
         self.preview_rows: list[dict] = []
         self.last_error_node: str = ""
         # 断点续跑：checkpoint = {"loops": {"<循环路径>": 已完成迭代数}, "pages": ...}
@@ -53,7 +53,31 @@ class RunContext:
     def page(self):
         return self.session.page
 
+    def _track_node_stat(self, msg: dict) -> None:
+        """累计每个节点的执行次数/失败次数/耗时，随 run.stats 落库供编辑器属性面板显示最近一次运行情况。"""
+        nid = str(msg.get("node_id") or "")
+        if not nid:
+            return
+        nodes = self.stats.setdefault("nodes", {})
+        st = nodes.setdefault(nid, {"runs": 0, "fails": 0, "total_ms": 0, "last_ms": 0, "last_ok": True})
+        phase = msg.get("phase")
+        if phase == "retry":
+            st["fails"] = int(st.get("fails") or 0) + 1
+        elif phase == "end":
+            st["runs"] = int(st.get("runs") or 0) + 1
+            ms = max(0, int(msg.get("elapsed_ms") or 0))
+            st["total_ms"] = int(st.get("total_ms") or 0) + ms
+            st["last_ms"] = ms
+            st["last_ok"] = bool(msg.get("ok"))
+            if not msg.get("ok"):
+                st["fails"] = int(st.get("fails") or 0) + 1
+
     def emit(self, msg: dict) -> None:
+        if isinstance(msg, dict) and msg.get("t") == "node":
+            try:
+                self._track_node_stat(msg)
+            except Exception:
+                pass
         if self._emitter:
             try:
                 self._emitter(msg)
@@ -71,10 +95,47 @@ class RunContext:
     # ---------- loops ----------
     def push_loop(self, frame: dict) -> None:
         self.loop_stack.append(frame)
+        self._sync_progress()
 
     def pop_loop(self) -> None:
         if self.loop_stack:
             self.loop_stack.pop()
+        self._sync_progress()
+
+    def _sync_progress(self) -> None:
+        """把当前循环栈整理成进度（如「第 2 页 / 第 18/60 项 · 循环本页商品」）并写回运行统计，
+        供运行页实时显示当前执行位置。"""
+        parts: list[dict] = []
+        for fr in self.loop_stack:
+            kind = fr.get("kind")
+            if kind not in ("list", "page"):
+                continue
+            try:
+                idx = int(fr.get("index") or 0)
+            except Exception:
+                idx = 0
+            title = str(fr.get("title") or "").strip()
+            if len(title) > 20:
+                title = title[:20] + "…"
+            if kind == "page":
+                parts.append({"kind": "page", "current": idx, "total": 0, "title": title, "text": f"第 {idx} 页"})
+            else:
+                try:
+                    total = int(fr.get("total") or 0)
+                except Exception:
+                    total = 0
+                label = f"第 {idx}" + (f"/{total}" if total > 0 else "") + " 项"
+                if title:
+                    label += f" · {title}"
+                parts.append({"kind": "list", "current": idx, "total": total, "title": title,
+                              "text": f"第 {idx}" + (f"/{total}" if total > 0 else "") + " 项"})
+        if parts:
+            # 列表项文字里带标题，便于直接阅读；parts 保留结构化信息
+            text = " / ".join(p["text"] + ((" · " + p["title"]) if p["kind"] == "list" and p["title"] else "") for p in parts)
+            self.stats["progress"] = {"parts": parts, "text": text}
+        else:
+            self.stats.pop("progress", None)
+        self.save_stats()
 
     def current_loop_root(self, kind: str = "list", skip: int = 0):
         """最近第 skip+1 层列表循环的元素根（Locator）；没有则 None。
@@ -140,6 +201,25 @@ class RunContext:
             db.update_run(self.run_id, checkpoint=json.dumps(self.checkpoint, ensure_ascii=False))
         except Exception:
             pass
+
+    def save_stats(self) -> None:
+        """运行过程中把当前统计写回运行记录，供运行页顶部总览卡片实时刷新。"""
+        if self.preview_only or self.run_id is None:
+            return
+        try:
+            db.update_run(self.run_id, stats=self.stats)
+        except Exception:
+            pass
+
+    def set_pages(self, page_no: int) -> None:
+        """记录已翻到的最大页数并实时落库。"""
+        try:
+            page_no = int(page_no)
+        except Exception:
+            return
+        if page_no > int(self.stats.get("pages", 0) or 0):
+            self.stats["pages"] = page_no
+            self.save_stats()
 
     def clear_checkpoint(self) -> None:
         self.checkpoint = {}
@@ -224,6 +304,7 @@ class RunContext:
                 db.add_subtable_row(self.run_id, item_id, t, i, r)
             self.stats["subtables"][t] = self.stats["subtables"].get(t, 0) + len(rows)
         self.stats["rows"] += 1
+        self.save_stats()
         self.emit({"t": "data", "seq": seq, "stats": self.stats})
 
     def finalize(self) -> None:
